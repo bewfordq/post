@@ -40,6 +40,8 @@ export const router = createBrowserRouter([
         element: <Frame />,
         children: [
           ...SCREENS.map(({ path, element }) => ({ path, element })),
+          // Legacy Postiz URL (/launches) opens the Schedule calendar directly.
+          { path: '/launches', element: <Calendar /> },
           // An address nobody publishes lands on the overview rather than on a
           // page about the address being wrong. There is one product here and
           // the overview is where a person can see all of it.

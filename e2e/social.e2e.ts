@@ -1,21 +1,23 @@
-// Zero-Playwright native headless Chrome/Chromium CDP WebSocket + `server/http.mjs` E2E suite.
+// Zero-Playwright native headless Chrome/Chromium CDP WebSocket + `server/http.ts` E2E suite.
 //
 // Drives headless Chromium directly over raw Chrome DevTools Protocol (CDP) WebSockets
-// (`globalThis.WebSocket`) against the real production `server/http.mjs` handler and
+// (`globalThis.WebSocket`) against the real production `server/http.ts` handler and
 // deterministic in-process `/v1/social` + `/v1/provider` fixtures — nothing leaves the machine.
 
 process.env.TZ = 'America/Los_Angeles'
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
+import type { Server, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { createHandler } from '../server/http.mjs'
+import { createHandler } from '../server/http.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
@@ -24,8 +26,14 @@ const distDir = join(repoRoot, 'dist')
 const ORG = 'acme'
 const SUBJECT = 'u-e2e'
 
+interface ScreenDef {
+  readonly path: string
+  readonly title: string
+  readonly nav: string
+}
+
 /** Six core screens and the heading + sidebar label each renders. */
-const SCREENS = [
+const SCREENS: readonly ScreenDef[] = [
   { path: '/', title: 'Overview', nav: 'Overview' },
   { path: '/compose', title: 'Post', nav: 'Post' },
   { path: '/posts', title: 'Posts', nav: 'Posts' },
@@ -34,14 +42,14 @@ const SCREENS = [
   { path: '/analytics', title: 'Analytics', nav: 'Analytics' },
 ]
 
-function onDay(date, hour = 12, minute = 0) {
+function onDay(date: number, hour = 12, minute = 0): number {
   const today = new Date()
   return Math.floor(
     new Date(today.getFullYear(), today.getMonth(), date, hour, minute).getTime() / 1000,
   )
 }
 
-function openMonth() {
+function openMonth(): string {
   const today = new Date()
   return new Date(today.getFullYear(), today.getMonth(), 1).toLocaleString('en-US', {
     month: 'long',
@@ -49,9 +57,64 @@ function openMonth() {
   })
 }
 
-const SUMMARY = { accounts: 2, posts: 5, published: 2, scheduled: 2 }
+interface SummaryFixture {
+  accounts: number
+  posts: number
+  published: number
+  scheduled: number
+}
 
-const NETWORKS = [
+interface NetworkFixture {
+  provider: string
+  credentialsConfigured: boolean
+  missingCredentials?: string[]
+}
+
+interface AccountFixture {
+  id: string
+  provider: string
+  handle: string
+  externalId: string
+  status: string
+  createdAt: number
+  updatedAt: number
+}
+
+interface PostFixture {
+  id: string
+  content: string
+  channel: string
+  status: string
+  scheduleAt: number
+  media: string[]
+  accountId?: string
+  externalId?: string
+  error?: string
+  createdAt: number
+  updatedAt: number
+}
+
+interface ConnectorConnection {
+  account: string
+  externalId: string
+  scopes: string[]
+  connectedAt: string
+}
+
+interface ConnectorFixture {
+  id: string
+  name: string
+  description: string
+  category: string
+  available: boolean
+  connected: boolean
+  kind: string
+  connection?: ConnectorConnection
+}
+
+const SUMMARY: SummaryFixture = { accounts: 2, posts: 5, published: 2, scheduled: 2 }
+
+const NETWORKS: NetworkFixture[] = [
   { provider: 'x', credentialsConfigured: true },
   { provider: 'linkedin', credentialsConfigured: true },
   {
@@ -61,7 +124,7 @@ const NETWORKS = [
   },
 ]
 
-const ACCOUNTS = [
+const ACCOUNTS: AccountFixture[] = [
   {
     id: 'acct_x',
     provider: 'x',
@@ -85,7 +148,7 @@ const ACCOUNTS = [
 const REFUSAL =
   'linkedin needs LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET (set as deployment env) plus a connected account access token'
 
-const POSTS = [
+const POSTS: PostFixture[] = [
   {
     id: 'post_ship',
     content: 'Shipping the calendar today.',
@@ -143,7 +206,7 @@ const POSTS = [
   },
 ]
 
-const CONNECTORS = {
+const CONNECTORS: Record<string, ConnectorFixture> = {
   x: {
     id: 'x',
     name: 'X',
@@ -179,7 +242,7 @@ const CONNECTORS = {
   },
 }
 
-function findBrowserBinary() {
+function findBrowserBinary(): string {
   const candidates = [
     process.env.CHROMIUM_BIN,
     '/snap/chromium/current/usr/lib/chromium-browser/chrome',
@@ -190,40 +253,51 @@ function findBrowserBinary() {
     '/usr/local/bin/chromium',
     '/usr/local/bin/google-chrome',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  ].filter(Boolean)
+  ].filter((candidate): candidate is string => Boolean(candidate))
   for (const bin of candidates) {
     if (existsSync(bin)) return bin
   }
   throw new Error(`No headless Chromium/Chrome binary found in: ${candidates.join(', ')}`)
 }
 
-function ensureBuilt() {
-  if (existsSync(join(distDir, 'index.html'))) return
+function ensureBuilt(): void {
+  if (existsSync(join(distDir, 'index.html')) && existsSync(join(distDir, 'post', 'assets'))) return
   const hanzoBin = existsSync(`${process.env.HOME}/.local/bin/hanzo`)
     ? `${process.env.HOME}/.local/bin/hanzo`
     : 'hanzo'
-  execFileSync(hanzoBin, ['serve', 'build'], { cwd: repoRoot, stdio: 'inherit' })
+  execFileSync(hanzoBin, ['build', '--web', '--base', '/post'], { cwd: repoRoot, stdio: 'inherit' })
 }
 
-function listenEphemeral(server) {
-  return new Promise((resolvePromise, reject) => {
+function listenEphemeral(server: Server): Promise<string> {
+  return new Promise<string>((resolvePromise, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address()
+      if (!addr || typeof addr === 'string') {
+        reject(new Error('Expected TCP server address'))
+        return
+      }
       resolvePromise(`http://127.0.0.1:${addr.port}`)
     })
   })
 }
 
-function closeServer(server) {
-  return new Promise((resolvePromise) => {
+function closeServer(server: Server): Promise<void> {
+  return new Promise<void>((resolvePromise) => {
     server.closeAllConnections?.()
     server.close(() => resolvePromise())
   })
 }
 
-function makeSignedInSession() {
-  const seg = (v) => Buffer.from(JSON.stringify(v)).toString('base64url')
+interface SignedInSession {
+  token: string
+  org: string
+  who: string
+  until: number
+}
+
+function makeSignedInSession(): SignedInSession {
+  const seg = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url')
   const token = [
     seg({ alg: 'none', typ: 'JWT' }),
     seg({
@@ -239,9 +313,53 @@ function makeSignedInSession() {
   return { token, org: ORG, who: SUBJECT, until: Date.now() + 3_600_000 }
 }
 
+interface CdpPending {
+  resolve: (result: unknown) => void
+  reject: (error: Error) => void
+}
+
+interface CdpMessage {
+  id?: number
+  method?: string
+  params?: Record<string, unknown>
+  sessionId?: string
+  result?: unknown
+  error?: { code?: number; message?: string }
+}
+
+type CdpEventListener = (params: Record<string, unknown>, sessionId?: string) => void
+
+interface CdpEvalResponse {
+  result?: { value?: unknown }
+  exceptionDetails?: {
+    text?: string
+    exception?: { description?: string }
+  }
+}
+
+interface OpenPageOptions {
+  signedIn?: boolean
+}
+
+interface CdpPage {
+  evaluate: <T = unknown>(expression: string) => Promise<T>
+  waitFor: <T = unknown>(predicateExpr: string, description: string, timeoutMs?: number) => Promise<T>
+  goto(path: string): Promise<void>
+  gotoUrl: (url: string) => Promise<void>
+  openScreen(path: string, heading: string): Promise<void>
+  close: () => Promise<void>
+}
+
 /** Minimal zero-dependency raw CDP WebSocket client. */
 class CdpBrowser {
-  constructor(proc, ws, userDataDir) {
+  proc: ChildProcess
+  ws: WebSocket
+  userDataDir: string
+  nextId: number
+  pending: Map<number, CdpPending>
+  listeners: Map<string, Set<CdpEventListener>>
+
+  constructor(proc: ChildProcess, ws: WebSocket, userDataDir: string) {
     this.proc = proc
     this.ws = ws
     this.userDataDir = userDataDir
@@ -249,8 +367,9 @@ class CdpBrowser {
     this.pending = new Map()
     this.listeners = new Map()
 
-    ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : ev.data.toString())
+    ws.addEventListener('message', (ev: MessageEvent) => {
+      const raw = typeof ev.data === 'string' ? ev.data : String(ev.data)
+      const msg = JSON.parse(raw) as CdpMessage
       if (msg.id !== undefined) {
         const waiter = this.pending.get(msg.id)
         if (waiter) {
@@ -263,13 +382,14 @@ class CdpBrowser {
       if (msg.method) {
         const handlers = this.listeners.get(msg.method)
         if (handlers) {
-          for (const fn of [...handlers]) fn(msg.params, msg.sessionId)
+          const params = msg.params ?? {}
+          for (const fn of [...handlers]) fn(params, msg.sessionId)
         }
       }
     })
   }
 
-  static async launch() {
+  static async launch(): Promise<CdpBrowser> {
     const bin = findBrowserBinary()
     const snapCommon = process.env.HOME ? join(process.env.HOME, 'snap/chromium/common') : ''
     const baseTmp =
@@ -303,9 +423,9 @@ class CdpBrowser {
     )
     proc.unref()
 
-    const hardKill = () => {
+    const hardKill = (): void => {
       try {
-        process.kill(-proc.pid, 'SIGKILL')
+        if (proc.pid !== undefined) process.kill(-proc.pid, 'SIGKILL')
       } catch {}
       try {
         proc.kill('SIGKILL')
@@ -313,14 +433,14 @@ class CdpBrowser {
     }
     process.once('exit', hardKill)
 
-    let wsUrl
+    let wsUrl: string
     try {
-      wsUrl = await new Promise((resolvePromise, reject) => {
+      wsUrl = await new Promise<string>((resolvePromise, reject) => {
         let stderrBuf = ''
         const timer = setTimeout(() => {
           reject(new Error(`Timed out waiting for Chromium CDP endpoint. Stderr:\n${stderrBuf}`))
         }, 12_000)
-        proc.stderr.on('data', (chunk) => {
+        proc.stderr.on('data', (chunk: Buffer) => {
           stderrBuf += chunk.toString('utf8')
           const match = stderrBuf.match(/DevTools listening on (ws:\/\/[^\s]+)/)
           if (match) {
@@ -328,7 +448,7 @@ class CdpBrowser {
             resolvePromise(match[1])
           }
         })
-        proc.once('exit', (code) => {
+        proc.once('exit', (code: number | null) => {
           clearTimeout(timer)
           reject(new Error(`Chromium exited prematurely (${code}):\n${stderrBuf}`))
         })
@@ -342,44 +462,58 @@ class CdpBrowser {
     proc.stderr.destroy()
 
     const ws = new WebSocket(wsUrl)
-    await new Promise((resolvePromise, reject) => {
-      ws.addEventListener('open', resolvePromise, { once: true })
-      ws.addEventListener('error', reject, { once: true })
+    await new Promise<void>((resolvePromise, reject) => {
+      ws.addEventListener('open', () => resolvePromise(), { once: true })
+      ws.addEventListener('error', (err) => reject(err), { once: true })
     })
 
     return new CdpBrowser(proc, ws, userDataDir)
   }
 
-  send(method, params = {}, sessionId = undefined) {
+  send<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string,
+  ): Promise<T> {
     const id = this.nextId++
     const payload = sessionId ? { id, method, params, sessionId } : { id, method, params }
-    return new Promise((resolvePromise, reject) => {
-      this.pending.set(id, { resolve: resolvePromise, reject })
+    return new Promise<T>((resolvePromise, reject) => {
+      this.pending.set(id, {
+        resolve: (result) => resolvePromise(result as T),
+        reject,
+      })
       this.ws.send(JSON.stringify(payload))
     })
   }
 
-  on(method, fn) {
-    if (!this.listeners.has(method)) this.listeners.set(method, new Set())
-    this.listeners.get(method).add(fn)
-    return () => this.listeners.get(method)?.delete(fn)
+  on(method: string, fn: CdpEventListener): () => void {
+    let handlers = this.listeners.get(method)
+    if (!handlers) {
+      handlers = new Set()
+      this.listeners.set(method, handlers)
+    }
+    handlers.add(fn)
+    return () => {
+      this.listeners.get(method)?.delete(fn)
+    }
   }
 
-  async openPage(appOrigin, { signedIn = false } = {}) {
-    const { browserContextId } = await this.send('Target.createBrowserContext')
-    const { targetId } = await this.send('Target.createTarget', {
+  async openPage(appOrigin: string, { signedIn = false }: OpenPageOptions = {}): Promise<CdpPage> {
+    const { browserContextId } = await this.send<{ browserContextId: string }>('Target.createBrowserContext')
+    const { targetId } = await this.send<{ targetId: string }>('Target.createTarget', {
       url: 'about:blank',
       browserContextId,
     })
-    const { sessionId } = await this.send('Target.attachToTarget', {
+    const { sessionId } = await this.send<{ sessionId: string }>('Target.attachToTarget', {
       targetId,
       flatten: true,
     })
 
-    const pageErrors = []
+    const pageErrors: string[] = []
     const offException = this.on('Runtime.exceptionThrown', (params, sid) => {
       if (sid === sessionId) {
-        pageErrors.push(params.exceptionDetails?.text || 'Runtime exception')
+        const details = params.exceptionDetails as { text?: string } | undefined
+        pageErrors.push(details?.text || 'Runtime exception')
       }
     })
 
@@ -387,7 +521,8 @@ class CdpBrowser {
     // and zero packets ever leave the machine.
     const offFetch = this.on('Fetch.requestPaused', async (params, sid) => {
       if (sid !== sessionId) return
-      const { requestId, request } = params
+      const requestId = params.requestId as string
+      const request = params.request as { url: string }
       try {
         const u = new URL(request.url)
         if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
@@ -395,7 +530,7 @@ class CdpBrowser {
           return
         }
         if (u.hostname === 'hanzo.id') {
-          let payload = null
+          let payload: Record<string, unknown> | null = null
           if (u.pathname === '/.well-known/openid-configuration') {
             payload = {
               issuer: 'https://hanzo.id',
@@ -550,8 +685,8 @@ class CdpBrowser {
       )
     }
 
-    const evaluate = async (expression) => {
-      const res = await this.send(
+    const evaluate = async <T = unknown>(expression: string): Promise<T> => {
+      const res = await this.send<CdpEvalResponse>(
         'Runtime.evaluate',
         { expression, awaitPromise: true, returnByValue: true },
         sessionId,
@@ -561,47 +696,55 @@ class CdpBrowser {
           `Page evaluate exception: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`,
         )
       }
-      return res.result?.value
+      return res.result?.value as T
     }
 
-    const waitFor = async (predicateExpr, description, timeoutMs = 8_000) => {
+    const waitFor = async <T = unknown>(
+      predicateExpr: string,
+      description: string,
+      timeoutMs = 8_000,
+    ): Promise<T> => {
       const deadline = Date.now() + timeoutMs
-      let lastVal = undefined
+      let lastVal: T | undefined = undefined
       while (Date.now() < deadline) {
         try {
-          lastVal = await evaluate(predicateExpr)
+          lastVal = await evaluate<T>(predicateExpr)
           if (lastVal) return lastVal
         } catch {
           // Document may still be navigating.
         }
-        await new Promise((r) => setTimeout(r, 50))
+        await new Promise<void>((r) => setTimeout(r, 50))
       }
-      const snapshot = await evaluate('window.__e2e ? window.__e2e.paneText() : document.body?.innerText').catch(
-        () => '<unavailable>',
-      )
+      const snapshot = await evaluate<string>(
+        'window.__e2e ? window.__e2e.paneText() : document.body?.innerText',
+      ).catch(() => '<unavailable>')
       throw new Error(
         `Timed out waiting for ${description} (last=${JSON.stringify(lastVal)}, errors=${JSON.stringify(pageErrors)}).\nPane text:\n${snapshot}`,
       )
     }
 
+    const gotoUrl = async (url: string): Promise<void> => {
+      await this.send('Page.navigate', { url }, sessionId)
+      await waitFor('document.readyState === "complete" && Boolean(window.__e2e)', `load ${url}`)
+    }
+
+    const goto = async (path: string): Promise<void> => {
+      await gotoUrl(`${appOrigin}/post${path === '/' ? '/' : path}`)
+    }
+
     return {
       evaluate,
       waitFor,
-      async goto(path) {
-        await this.gotoUrl(`${appOrigin}/post${path === '/' ? '/' : path}`)
-      },
-      gotoUrl: async (url) => {
-        await this.send('Page.navigate', { url }, sessionId)
-        await waitFor('document.readyState === "complete" && Boolean(window.__e2e)', `load ${url}`)
-      },
-      async openScreen(path, heading) {
-        await this.goto(path)
+      goto,
+      gotoUrl,
+      async openScreen(path: string, heading: string): Promise<void> {
+        await goto(path)
         await waitFor(
           `window.__e2e.hasHeading(${JSON.stringify(heading)})`,
           `heading "${heading}" on ${path}`,
         )
       },
-      close: async () => {
+      close: async (): Promise<void> => {
         offFetch()
         offException()
         await this.send('Target.closeTarget', { targetId }).catch(() => {})
@@ -610,12 +753,12 @@ class CdpBrowser {
     }
   }
 
-  async close() {
+  async close(): Promise<void> {
     try {
       this.ws.close()
     } catch {}
     try {
-      process.kill(-this.proc.pid, 'SIGKILL')
+      if (this.proc.pid !== undefined) process.kill(-this.proc.pid, 'SIGKILL')
     } catch {}
     try {
       this.proc.kill('SIGKILL')
@@ -626,18 +769,18 @@ class CdpBrowser {
 
 // ── Shared Harness Lifecycle ──────────────────────────────────────────────────
 
-let platformServer
-let appServer
+let platformServer: Server | undefined
+let appServer: Server | undefined
 let appOrigin = ''
-let browser
-const traffic = { asked: [], unserved: [] }
+let browser!: CdpBrowser
+const traffic: { asked: string[]; unserved: string[] } = { asked: [], unserved: [] }
 
-function resetTraffic() {
+function resetTraffic(): void {
   traffic.asked.length = 0
   traffic.unserved.length = 0
 }
 
-function sendJson(res, value, status = 200) {
+function sendJson(res: ServerResponse, value: unknown, status = 200): void {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'access-control-allow-origin': '*',
@@ -699,7 +842,7 @@ test.after(async () => {
 
 // ── E2E Tests ─────────────────────────────────────────────────────────────────
 
-test('server/http.mjs serves SPA routes, proxies /v1/social, and answers native MCP over fetch', async () => {
+test('server/http.ts serves SPA routes, proxies /v1/social, and answers native MCP over fetch', async () => {
   resetTraffic()
 
   const htmlRes = await fetch(`${appOrigin}/post/compose`)
@@ -719,9 +862,10 @@ test('server/http.mjs serves SPA routes, proxies /v1/social, and answers native 
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
   })
   assert.equal(mcpRes.status, 200)
-  const mcpBody = await mcpRes.json()
-  assert.ok(Array.isArray(mcpBody.result?.tools))
-  assert.ok(mcpBody.result.tools.some((t) => t.name === 'social'))
+  const mcpBody = (await mcpRes.json()) as { result?: { tools?: Array<{ name: string }> } }
+  const tools = mcpBody.result?.tools
+  assert.ok(Array.isArray(tools))
+  assert.ok(tools.some((t) => t.name === 'social'))
 })
 
 test('signed-out browser renders the single gate on every route and makes zero /v1 calls', async () => {
@@ -731,16 +875,16 @@ test('signed-out browser renders the single gate on every route and makes zero /
     for (const screen of SCREENS) {
       await page.goto(screen.path)
       await page.waitFor('window.__e2e.hasHeading("Hanzo Post")', `gate heading on ${screen.path}`)
-      const paneText = await page.evaluate('window.__e2e.paneText()')
+      const paneText = await page.evaluate<string>('window.__e2e.paneText()')
       assert.match(paneText, /Connect a network, write a post, and schedule it\./)
       assert.ok(!paneText.includes('Could not load'), `unexpected error banner on ${screen.path}`)
 
-      const hasSignIn = await page.evaluate(
+      const hasSignIn = await page.evaluate<boolean>(
         'window.__e2e.buttonsIn(document.body, "Sign in").length >= 1',
       )
       assert.ok(hasSignIn, 'expected Sign in button')
 
-      const ways = await page.evaluate('window.__e2e.waysText()')
+      const ways = await page.evaluate<string>('window.__e2e.waysText()')
       for (const item of SCREENS) {
         assert.ok(ways.includes(item.nav), `sidebar missing "${item.nav}" on ${screen.path}`)
       }
@@ -767,12 +911,12 @@ test('Overview renders platform roll-up counts, readiness, and recent posts', as
       )
     }
 
-    assert.match(await page.evaluate('window.__e2e.tileText("Posts")'), /\b5\b/)
-    assert.match(await page.evaluate('window.__e2e.tileText("Scheduled")'), /\b2\b/)
-    assert.match(await page.evaluate('window.__e2e.tileText("Published")'), /\b2\b/)
-    assert.match(await page.evaluate('window.__e2e.tileText("Accounts")'), /\b2\b/)
+    assert.match(await page.evaluate<string>('window.__e2e.tileText("Posts")'), /\b5\b/)
+    assert.match(await page.evaluate<string>('window.__e2e.tileText("Scheduled")'), /\b2\b/)
+    assert.match(await page.evaluate<string>('window.__e2e.tileText("Published")'), /\b2\b/)
+    assert.match(await page.evaluate<string>('window.__e2e.tileText("Accounts")'), /\b2\b/)
 
-    const paneText = await page.evaluate('window.__e2e.paneText()')
+    const paneText = await page.evaluate<string>('window.__e2e.paneText()')
     assert.ok(!paneText.includes('Nothing written yet'))
     assert.ok(!paneText.includes('Could not load'))
   } finally {
@@ -790,10 +934,10 @@ test('Post composer enforces per-network character limits and missing-account wa
       'X network card',
     )
 
-    const hasLinkedIn = await page.evaluate(
+    const hasLinkedIn = await page.evaluate<boolean>(
       'window.__e2e.buttonsIn(null, /^LinkedIn .*3000 characters/).length === 1',
     )
-    const hasYouTube = await page.evaluate(
+    const hasYouTube = await page.evaluate<boolean>(
       'window.__e2e.buttonsIn(null, /^YouTube .*5000 characters/).length === 1',
     )
     assert.ok(hasLinkedIn)
@@ -833,7 +977,7 @@ test('Posts lists every post state and delegates status filtering to GET /v1/soc
       )
     }
 
-    const paneText = await page.evaluate('window.__e2e.paneText()')
+    const paneText = await page.evaluate<string>('window.__e2e.paneText()')
     assert.ok(paneText.includes(REFUSAL))
 
     await page.evaluate('window.__e2e.clickButton("Failed")')
@@ -868,8 +1012,8 @@ test('Schedule places every post on its calendar day and opens the selected post
       'five post buttons on calendar grid',
     )
 
-    assert.equal(await page.evaluate('window.__e2e.dayButtons(20).length'), 3)
-    assert.equal(await page.evaluate('window.__e2e.dayButtons(24).length'), 2)
+    assert.equal(await page.evaluate<number>('window.__e2e.dayButtons(20).length'), 3)
+    assert.equal(await page.evaluate<number>('window.__e2e.dayButtons(24).length'), 2)
 
     await page.evaluate(`
       (() => {
@@ -896,7 +1040,7 @@ test('Connect displays provider consent status, connected handles, and missing d
       'X connector description',
     )
 
-    const paneText = await page.evaluate('window.__e2e.paneText()')
+    const paneText = await page.evaluate<string>('window.__e2e.paneText()')
     assert.ok(paneText.includes('@acme'))
     assert.ok(paneText.includes('Acme Inc'))
     assert.ok(paneText.includes('YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET'))
@@ -917,7 +1061,7 @@ test('Analytics reports delivery percentage, per-network tallies, and platform r
       'Analytics roll-up summary',
     )
 
-    const paneText = await page.evaluate('window.__e2e.paneText()')
+    const paneText = await page.evaluate<string>('window.__e2e.paneText()')
     assert.ok(paneText.includes('40%'))
     assert.ok(paneText.includes('of what was written has gone out'))
     assert.ok(paneText.includes('The one that did not go out.'))

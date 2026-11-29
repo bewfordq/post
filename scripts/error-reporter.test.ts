@@ -9,27 +9,35 @@ const { outputFiles } = await build({
   format: 'esm',
 })
 const modUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
-const { installPostErrorReporter, reportPostError, resetPostErrorReporterForTest } = await import(modUrl)
+const { installPostErrorReporter, reportPostError, resetPostErrorReporterForTest } = (await import(modUrl)) as {
+  installPostErrorReporter: () => void
+  reportPostError: (input: { type: string; message: string; stack?: string }) => Promise<void>
+  resetPostErrorReporterForTest: () => void
+}
 
 test('reportPostError sends scrubbed error events with publishable key when signed out and deduplicates', async () => {
   resetPostErrorReporterForTest()
-  const origFetch = globalThis.fetch
-  const origWindow = globalThis.window
-  const store = new Map()
-  globalThis.window = {
+  const g = globalThis as unknown as {
+    fetch: typeof fetch
+    window?: unknown
+  }
+  const origFetch = g.fetch
+  const origWindow = g.window
+  const store = new Map<string, string>()
+  g.window = {
     location: { hostname: 'post.hanzo.ai', origin: 'https://post.hanzo.ai', pathname: '/compose' },
     localStorage: {
-      getItem: (k) => store.get(k) ?? null,
-      setItem: (k, v) => void store.set(k, v),
-      removeItem: (k) => void store.delete(k),
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
     },
     addEventListener: () => {},
   }
-  const calls = []
-  globalThis.fetch = async (input, init) => {
+  const calls: Array<{ url: string; body: string }> = []
+  g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), body: String(init?.body ?? '') })
     return new Response('{}', { status: 200 })
-  }
+  }) as typeof fetch
 
   try {
     await reportPostError({
@@ -53,32 +61,37 @@ test('reportPostError sends scrubbed error events with publishable key when sign
     assert.ok(!ev.error.message.includes('alice@hanzo.ai'))
     assert.ok(!ev.error.message.includes('secret_token_123456'))
   } finally {
-    globalThis.fetch = origFetch
-    if (origWindow === undefined) delete globalThis.window
-    else globalThis.window = origWindow
+    g.fetch = origFetch
+    if (origWindow === undefined) delete g.window
+    else g.window = origWindow
   }
 })
 
 test('reportPostError prefers hanzo-release meta tag when stamped by build', async () => {
   resetPostErrorReporterForTest()
-  const origFetch = globalThis.fetch
-  const origWindow = globalThis.window
-  const origDocument = globalThis.document
-  globalThis.window = {
+  const g = globalThis as unknown as {
+    fetch: typeof fetch
+    window?: unknown
+    document?: unknown
+  }
+  const origFetch = g.fetch
+  const origWindow = g.window
+  const origDocument = g.document
+  g.window = {
     location: { hostname: 'hanzo.app', origin: 'https://hanzo.app', pathname: '/post/compose' },
     addEventListener: () => {},
   }
-  globalThis.document = {
-    querySelector: (sel) =>
+  g.document = {
+    querySelector: (sel: string) =>
       sel === 'meta[name="hanzo-release"]'
-        ? { getAttribute: (name) => (name === 'content' ? 'abcdef1234567890abcdef1234567890abcdef12' : null) }
+        ? { getAttribute: (name: string) => (name === 'content' ? 'abcdef1234567890abcdef1234567890abcdef12' : null) }
         : null,
   }
-  const calls = []
-  globalThis.fetch = async (input, init) => {
+  const calls: Array<{ url: string; body: string }> = []
+  g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), body: String(init?.body ?? '') })
     return new Response('{}', { status: 200 })
-  }
+  }) as typeof fetch
   try {
     await reportPostError({ type: 'Error', message: 'boom' })
     assert.equal(calls.length, 1)
@@ -86,27 +99,28 @@ test('reportPostError prefers hanzo-release meta tag when stamped by build', asy
     assert.equal(ev.release, 'abcdef1234567890abcdef1234567890abcdef12')
     assert.equal(ev.properties.release, 'abcdef1234567890abcdef1234567890abcdef12')
   } finally {
-    globalThis.fetch = origFetch
-    if (origWindow === undefined) delete globalThis.window
-    else globalThis.window = origWindow
-    if (origDocument === undefined) delete globalThis.document
-    else globalThis.document = origDocument
+    g.fetch = origFetch
+    if (origWindow === undefined) delete g.window
+    else g.window = origWindow
+    if (origDocument === undefined) delete g.document
+    else g.document = origDocument
   }
 })
 
 test('installPostErrorReporter attaches global error and unhandledrejection listeners once', () => {
   resetPostErrorReporterForTest()
-  const origWindow = globalThis.window
-  const added = []
-  globalThis.window = {
-    addEventListener: (type) => added.push(type),
+  const g = globalThis as unknown as { window?: unknown }
+  const origWindow = g.window
+  const added: string[] = []
+  g.window = {
+    addEventListener: (type: string) => added.push(type),
   }
   try {
     installPostErrorReporter()
     installPostErrorReporter()
     assert.deepEqual(added, ['error', 'unhandledrejection'])
   } finally {
-    if (origWindow === undefined) delete globalThis.window
-    else globalThis.window = origWindow
+    if (origWindow === undefined) delete g.window
+    else g.window = origWindow
   }
 })

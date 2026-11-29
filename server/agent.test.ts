@@ -1,22 +1,33 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import test from 'node:test'
 
-import { handleAgent, OPERATIONS } from './agent.mjs'
+import { handleAgent, OPERATIONS } from './agent.ts'
+import type { FetchLike } from './hanzo.ts'
 
 const KEY = 'hanzo-test-key'
 
-function json(status, body) {
+interface MockResponse {
+  statusCode: number
+  headers: Record<string, unknown>
+  body: string
+  writeHead(status: number, headers?: Record<string, unknown>): void
+  end(text?: string): void
+}
+
+function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json' },
   })
 }
 
-function fetchImpl(url, init) {
-  const path = new URL(url).pathname
+const fetchImpl: FetchLike = async (url, init) => {
+  const path = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).pathname
   const method = init?.method || 'GET'
-  if (init.headers.authorization !== `Bearer ${KEY}`) return json(401, { detail: 'a validated principal is required' })
+  const headers = (init?.headers || {}) as Record<string, string>
+  if (headers.authorization !== `Bearer ${KEY}`) return json(401, { detail: 'a validated principal is required' })
   if (path === '/v1/social/summary') return json(200, { accounts: 1, posts: 0, published: 0, scheduled: 0 })
   if (path === '/v1/social/accounts' && method === 'GET') {
     return json(200, {
@@ -27,23 +38,23 @@ function fetchImpl(url, init) {
     return json(200, { apps: [{ provider: 'x', clientId: 'app', secretSet: true }] })
   }
   if (path === '/v1/social/posts' && method === 'POST') {
-    return json(201, { id: 'post_1', ...JSON.parse(init.body) })
+    return json(201, { id: 'post_1', ...JSON.parse(String(init?.body || '{}')) })
   }
   return json(404, { detail: path })
 }
 
-function invoke(body, authorization) {
+function invoke(body: unknown, authorization?: string): Promise<MockResponse> {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(body))
-    const res = {
+    const res: MockResponse = {
       statusCode: 0,
       headers: {},
       body: '',
-      writeHead(status, headers) {
+      writeHead(status: number, headers?: Record<string, unknown>) {
         this.statusCode = status
-        this.headers = headers
+        this.headers = headers || {}
       },
-      end(text) {
+      end(text?: string) {
         this.body = text || ''
         resolve(this)
       },
@@ -52,14 +63,17 @@ function invoke(body, authorization) {
       method: 'POST',
       url: '/v1/social/mcp',
       headers: { authorization: authorization || '' },
-      on(event, fn) {
+      on(event: string, fn: (...args: any[]) => void) {
         if (event === 'data') fn(payload)
         if (event === 'end') fn()
         return this
       },
       destroy() {},
     }
-    handleAgent(req, res, { fetchImpl, base: 'https://api.hanzo.ai' }).catch(reject)
+    handleAgent(req as unknown as IncomingMessage, res as unknown as ServerResponse, {
+      fetchImpl,
+      base: 'https://api.hanzo.ai',
+    }).catch(reject)
   })
 }
 
@@ -67,7 +81,7 @@ test('the native tool lists the agent operations with no key', async () => {
   const res = await invoke({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
   assert.equal(res.statusCode, 200)
   const body = JSON.parse(res.body)
-  const names = body.result.tools.find((tool) => tool.name === 'social').inputSchema.properties.op.enum
+  const names = body.result.tools.find((tool: { name: string }) => tool.name === 'social').inputSchema.properties.op.enum
   for (const op of ['list_social_accounts', 'list_social_credentials', 'schedule_social_post', 'generate_social_image', 'generate_social_video', 'clip_social_video', 'run_social_provider']) {
     assert.ok(names.includes(op), op)
   }
@@ -135,24 +149,25 @@ test('a key reads credentials without the secret and can draft a post', async ()
 })
 
 test('setting an audience keeps the rest of the settings document', async () => {
-  let saved = null
-  const store = {
+  let saved: { config: { note: string; accounts: Record<string, string> } } | null = null
+  const store: { config: { note: string; accounts: Record<string, string> } } = {
     config: { note: 'keep', accounts: { acct_x: 'personal', acct_old: 'business' } },
   }
-  function impl(url, init) {
-    const path = new URL(url).pathname
+  const impl: FetchLike = async (url, init) => {
+    const path = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).pathname
     const method = init?.method || 'GET'
-    if (init.headers.authorization !== `Bearer ${KEY}`) return json(401, { detail: 'no' })
+    const headers = (init?.headers || {}) as Record<string, string>
+    if (headers.authorization !== `Bearer ${KEY}`) return json(401, { detail: 'no' })
     if (path === '/v1/social/summary') return json(200, { accounts: 1, posts: 0, published: 0, scheduled: 0 })
     if (path === '/v1/settings/social-audiences' && method === 'GET') return json(200, store)
     if (path === '/v1/settings/social-audiences' && method === 'PUT') {
-      saved = JSON.parse(init.body)
-      store.config = saved.config
+      saved = JSON.parse(String(init?.body || '{}'))
+      store.config = saved!.config
       return json(200, saved)
     }
     return json(404, { detail: path })
   }
-  const res = await new Promise((resolve, reject) => {
+  const res = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
     const payload = Buffer.from(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -167,10 +182,10 @@ test('setting an audience keeps the rest of the settings document', async () => 
     const response = {
       statusCode: 0,
       body: '',
-      writeHead(status) {
+      writeHead(status: number) {
         this.statusCode = status
       },
-      end(text) {
+      end(text?: string) {
         this.body = text || ''
         resolve(this)
       },
@@ -180,20 +195,21 @@ test('setting an audience keeps the rest of the settings document', async () => 
         method: 'POST',
         url: '/v1/social/mcp',
         headers: { authorization: `Bearer ${KEY}` },
-        on(event, fn) {
+        on(event: string, fn: (...args: any[]) => void) {
           if (event === 'data') fn(payload)
           if (event === 'end') fn()
           return this
         },
         destroy() {},
-      },
-      response,
+      } as unknown as IncomingMessage,
+      response as unknown as ServerResponse,
       { fetchImpl: impl, base: 'https://api.hanzo.ai' },
     ).catch(reject)
   })
   assert.equal(res.statusCode, 200)
-  assert.equal(saved.config.note, 'keep')
-  assert.deepEqual(saved.config.accounts, {
+  assert.ok(saved)
+  assert.equal((saved as { config: { note: string; accounts: Record<string, string> } }).config.note, 'keep')
+  assert.deepEqual((saved as { config: { note: string; accounts: Record<string, string> } }).config.accounts, {
     acct_x: 'personal',
     acct_old: 'business',
     acct_li: 'business',
@@ -204,8 +220,8 @@ test('describe returns one operation schema', async () => {
   const server = createServer((req, res) => {
     handleAgent(req, res, { fetchImpl, base: 'https://api.hanzo.ai' })
   })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = server.address().port
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as AddressInfo).port
   try {
     const response = await fetch(`http://127.0.0.1:${port}/v1/social/mcp`, {
       method: 'POST',
@@ -218,7 +234,7 @@ test('describe returns one operation schema', async () => {
       }),
     })
     assert.equal(response.status, 200)
-    const body = await response.json()
+    const body = (await response.json()) as any
     assert.equal(body.result.structuredContent.name, 'schedule_social_post')
     assert.equal(body.result.isError, false)
     assert.ok(body.result.structuredContent.inputSchema.required.includes('socialPost'))

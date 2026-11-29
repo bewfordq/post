@@ -30,7 +30,7 @@ test('a card does not call a loading or failed catalog "not in the catalog"', ()
   })
   assert.equal(loading.caption, 'Reading the connector catalog…')
   assert.equal(loading.needs, null)
-  assert.match(loading.publishing, /X_API_KEY, X_API_SECRET/)
+  assert.match(loading.publishing ?? '', /X_API_KEY, X_API_SECRET/)
 
   // A connection object that arrived from somewhere else must not override the
   // fact that THIS read has not answered. That was the bug: description ?? fallback.
@@ -66,7 +66,7 @@ test('a network the registry answered without is actually missing', () => {
   })
   assert.equal(copy.caption, 'This network is not in the connector catalog.')
   assert.equal(copy.needs, null)
-  assert.match(copy.publishing, /THREADS_APP_ID/)
+  assert.match(copy.publishing ?? '', /THREADS_APP_ID/)
 })
 
 test('present but unavailable names the connect-plane variables, and the publish plane when it differs', () => {
@@ -78,10 +78,10 @@ test('present but unavailable names the connect-plane variables, and the publish
     missingCredentials: ['X_API_KEY', 'X_API_SECRET'],
   })
   assert.equal(x.caption, 'Post to X')
-  assert.match(x.needs, /no app credentials for X/)
-  assert.match(x.needs, /X_CLIENT_ID, X_CLIENT_SECRET/)
-  assert.doesNotMatch(x.needs, /X_API_KEY/)
-  assert.match(x.publishing, /X_API_KEY, X_API_SECRET/)
+  assert.match(x.needs ?? '', /no app credentials for X/)
+  assert.match(x.needs ?? '', /X_CLIENT_ID, X_CLIENT_SECRET/)
+  assert.doesNotMatch(x.needs ?? '', /X_API_KEY/)
+  assert.match(x.publishing ?? '', /X_API_KEY, X_API_SECRET/)
 
   const instagram = cardCopy({
     name: 'Instagram',
@@ -90,8 +90,8 @@ test('present but unavailable names the connect-plane variables, and the publish
     connection: { description: 'Post to Instagram', available: false },
     missingCredentials: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET'],
   })
-  assert.match(instagram.needs, /INSTAGRAM_CLIENT_ID, INSTAGRAM_CLIENT_SECRET/)
-  assert.match(instagram.publishing, /FACEBOOK_APP_ID, FACEBOOK_APP_SECRET/)
+  assert.match(instagram.needs ?? '', /INSTAGRAM_CLIENT_ID, INSTAGRAM_CLIENT_SECRET/)
+  assert.match(instagram.publishing ?? '', /FACEBOOK_APP_ID, FACEBOOK_APP_SECRET/)
 
   const facebook = cardCopy({
     name: 'Facebook',
@@ -101,7 +101,7 @@ test('present but unavailable names the connect-plane variables, and the publish
     missingCredentials: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET'],
   })
   assert.equal(facebook.caption, '')
-  assert.match(facebook.needs, /FACEBOOK_CLIENT_ID, FACEBOOK_CLIENT_SECRET/)
+  assert.match(facebook.needs ?? '', /FACEBOOK_CLIENT_ID, FACEBOOK_CLIENT_SECRET/)
 
   const threads = cardCopy({
     name: 'Threads',
@@ -110,8 +110,8 @@ test('present but unavailable names the connect-plane variables, and the publish
     connection: { description: 'Post to Threads', available: false },
     missingCredentials: ['THREADS_APP_ID', 'THREADS_APP_SECRET'],
   })
-  assert.match(threads.needs, /THREADS_CLIENT_ID, THREADS_CLIENT_SECRET/)
-  assert.match(threads.publishing, /THREADS_APP_ID/)
+  assert.match(threads.needs ?? '', /THREADS_CLIENT_ID, THREADS_CLIENT_SECRET/)
+  assert.match(threads.publishing ?? '', /THREADS_APP_ID/)
 
   // LinkedIn already uses one vocabulary, so the card says it once.
   const linkedin = cardCopy({
@@ -121,7 +121,7 @@ test('present but unavailable names the connect-plane variables, and the publish
     connection: { description: 'Post to LinkedIn', available: false },
     missingCredentials: ['LINKEDIN_CLIENT_SECRET', 'LINKEDIN_CLIENT_ID'],
   })
-  assert.match(linkedin.needs, /LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET/)
+  assert.match(linkedin.needs ?? '', /LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET/)
   assert.equal(linkedin.publishing, null)
 
   const tiktok = cardCopy({
@@ -130,7 +130,7 @@ test('present but unavailable names the connect-plane variables, and the publish
     catalog: 'ready',
     connection: { description: 'Post to TikTok', available: false },
   })
-  assert.match(tiktok.needs, /TIKTOK_CLIENT_ID, TIKTOK_CLIENT_SECRET/)
+  assert.match(tiktok.needs ?? '', /TIKTOK_CLIENT_ID, TIKTOK_CLIENT_SECRET/)
   assert.equal(tiktok.publishing, null)
 
   const youtube = cardCopy({
@@ -140,7 +140,7 @@ test('present but unavailable names the connect-plane variables, and the publish
     connection: { description: 'Upload to YouTube', available: false },
     missingCredentials: ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET'],
   })
-  assert.match(youtube.needs, /YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET/)
+  assert.match(youtube.needs ?? '', /YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET/)
   assert.equal(youtube.publishing, null)
 })
 
@@ -163,7 +163,7 @@ test('a connectable network offers no credential lecture, and still reports a pu
     missingCredentials: ['X_API_KEY', 'X_API_SECRET'],
   })
   assert.equal(split.needs, null)
-  assert.match(split.publishing, /Publishing to X also needs X_API_KEY, X_API_SECRET/)
+  assert.match(split.publishing ?? '', /Publishing to X also needs X_API_KEY, X_API_SECRET/)
 })
 
 test('an unknown network with no social names keeps the credential sentence and invents none', () => {
@@ -197,28 +197,26 @@ test('a 404 is absence and any other refusal stays on that id', async () => {
   assert.equal(providerMissing(new Error('nope')), false)
   assert.equal(providerMissing(null), false)
 
-  const seen = []
+  const seen: string[] = []
   const rows = await readConnections(['x', 'facebook', 'instagram'], async (id) => {
     seen.push(id)
     if (id === 'facebook') {
-      const missing = new Error('no such provider')
-      missing.status = 404
+      const missing = Object.assign(new Error('no such provider'), { status: 404 })
       throw missing
     }
     if (id === 'instagram') {
-      const down = new Error('boom')
-      down.status = 503
+      const down = Object.assign(new Error('boom'), { status: 503 })
       throw down
     }
     return { id, available: false, description: id }
   })
   assert.deepEqual(seen, ['x', 'facebook', 'instagram'])
-  assert.equal(rows[0].connection.id, 'x')
+  assert.equal(rows[0].connection?.id, 'x')
   assert.equal(rows[1].connection, undefined)
   assert.equal(rows[1].error, undefined)
-  assert.equal(rows[2].error.status, 503)
+  assert.equal((rows[2].error as { status?: number })?.status, 503)
 
-  const settled = settleConnections(rows, (error) => error.message)
+  const settled = settleConnections(rows, (error) => (error as Error).message)
   assert.equal(settled[1].connection, undefined)
   assert.equal(settled[1].failed, undefined)
   assert.equal(settled[2].failed, 'boom')

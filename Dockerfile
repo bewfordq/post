@@ -22,10 +22,11 @@ RUN pnpm install --frozen-lockfile
 COPY tsconfig.json index.html ./
 COPY src src
 COPY scripts scripts
+COPY server server
+COPY e2e e2e
 
-# `pnpm build` runs `tsc --noEmit && hanzo serve build`, so the typecheck is part
-# of the image.
-RUN pnpm build \
+# Native TypeScript 7 (`tsgo`) + Hanzo bundler (`/v1/build` pipeline).
+RUN (if hanzo build --help 2>&1 | grep -q -- '--base'; then pnpm build; else pnpm typecheck && hanzo serve build && node --no-warnings=ExperimentalWarning scripts/base.ts dist; fi) \
  && [ -s dist/index.html ] \
  && [ -d dist/post/assets ] \
  && grep -q /post/assets/ dist/index.html
@@ -38,4 +39,4 @@ ENV NODE_ENV=production PORT=3000
 COPY --from=build /build/dist ./dist
 COPY server ./server
 EXPOSE 3000
-CMD ["node", "server/http.mjs"]
+CMD ["node", "--no-warnings=ExperimentalWarning", "server/http.ts"]

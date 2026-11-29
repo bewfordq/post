@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, type Server } from 'node:http'
 import { mkdtempSync, writeFileSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { isAgentPath } from './agent.mjs'
-import { createHandler, isApiPath } from './http.mjs'
-import { isPostizPath } from './postiz.mjs'
+import { isAgentPath } from './agent.ts'
+import { createHandler, isApiPath } from './http.ts'
+import { isPostizPath } from './postiz.ts'
 
-function listen(server) {
+function listen(server: Server): Promise<number> {
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve(server.address().port))
+    server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port))
   })
 }
 
@@ -34,10 +35,10 @@ test('Postiz paths stay off /v1/social', () => {
 })
 
 test('this process proxies /v1 and answers Postiz and the app itself', async () => {
-  const seen = []
+  const seen: Array<string | undefined> = []
   const upstream = createServer((req, res) => {
-    const chunks = []
-    req.on('data', (chunk) => chunks.push(chunk))
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
       seen.push(req.url)
       res.writeHead(201, { 'content-type': 'application/json' })
@@ -100,7 +101,7 @@ test('this process proxies /v1 and answers Postiz and the app itself', async () 
 
     const page = await fetch(`http://127.0.0.1:${port}/posts`)
     assert.equal(page.status, 200)
-    assert.match(page.headers.get('content-type'), /text\/html/)
+    assert.match(page.headers.get('content-type') || '', /text\/html/)
     assert.match(await page.text(), /social/)
 
     assert.deepEqual(seen, ['/v1/social/summary?x=1', '/v1/social/posts'])

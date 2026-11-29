@@ -8,6 +8,7 @@ import {
   readAudiences,
   whereLine,
   writeAudiences,
+  type Audience,
 } from '../src/audience.ts'
 
 test('each network names personal and its own kind of business account', () => {
@@ -54,7 +55,7 @@ test('writing kinds keeps every other settings key', () => {
 })
 
 test('several accounts on one network are counted and their kinds named once', () => {
-  const audiences = { personal: 'personal', company: 'business', bare: 'personal' }
+  const audiences: Record<string, Audience> = { personal: 'personal', company: 'business', bare: 'personal' }
   assert.equal(
     whereLine(
       'linkedin',

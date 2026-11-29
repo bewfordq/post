@@ -6,12 +6,12 @@
 
 const HANZO_API = (process.env.HANZO_API || 'https://api.hanzo.ai').replace(/\/+$/, '')
 
-export function hanzoBase() {
+export function hanzoBase(): string {
   return HANZO_API
 }
 
 /** Pull the caller's key out of the header Postiz uses, or the /mcp/<key> path. */
-export function apiKeyFrom(authorization, pathname) {
+export function apiKeyFrom(authorization: string | string[] | undefined, pathname: string): string {
   const header = typeof authorization === 'string' ? authorization.trim() : ''
   if (header) {
     const bearer = header.match(/^Bearer\s+(.+)$/i)
@@ -22,11 +22,51 @@ export function apiKeyFrom(authorization, pathname) {
 }
 
 export class HanzoError extends Error {
-  constructor(status, detail, body) {
+  status: number
+  body: unknown
+
+  constructor(status: number, detail: string, body: unknown) {
     super(detail || `Hanzo answered ${status}`)
     this.status = status
     this.body = body
   }
+}
+
+export type FetchLike = typeof fetch
+
+export interface HanzoClient {
+  probe(): Promise<any>
+  accounts(): Promise<any>
+  account(id: string): Promise<any>
+  createAccount(body: unknown): Promise<any>
+  setAccount(id: string, body: unknown): Promise<any>
+  deleteAccount(id: string): Promise<any>
+  credentials(): Promise<any>
+  providers(): Promise<any>
+  posts(): Promise<any>
+  getPost(id: string): Promise<any>
+  createPost(body: unknown): Promise<any>
+  setPost(id: string, body: unknown): Promise<any>
+  publish(id: string): Promise<any>
+  deletePost(id: string): Promise<any>
+  whoami(): Promise<any>
+  generateImage(body: unknown): Promise<any>
+  startVideo(body: unknown): Promise<any>
+  video(id: string): Promise<any>
+  videoContent(id: string): Promise<{ body: Buffer; type: string }>
+  models(): Promise<any>
+  provider(id: string): Promise<any>
+  runProvider(id: string, action: string, input: unknown): Promise<any>
+  settings(product: string): Promise<any>
+  saveSettings(product: string, body: unknown): Promise<any>
+  library(query?: URLSearchParams): Promise<any>
+  libraryItem(id: string): Promise<any>
+  libraryKeep(body: unknown): Promise<any>
+  studioRun(body: unknown): Promise<any>
+  studioRunGet(id: string): Promise<any>
+  chat(body: unknown): Promise<any>
+  cmsPublish(docType: string, body: unknown): Promise<any>
+  cmsList(docType: string): Promise<any>
 }
 
 /**
@@ -35,10 +75,14 @@ export class HanzoError extends Error {
  * `fetchImpl` is injectable so a test can stand in for api.hanzo.ai without
  * touching the network.
  */
-export function hanzoClient(token, fetchImpl = fetch, base = hanzoBase()) {
+export function hanzoClient(
+  token: string,
+  fetchImpl: FetchLike = fetch,
+  base: string = hanzoBase(),
+): HanzoClient {
   const root = base.replace(/\/+$/, '')
 
-  async function call(method, path, body) {
+  async function call(method: string, path: string, body?: unknown): Promise<any> {
     const response = await fetchImpl(`${root}${path}`, {
       method,
       headers: {
@@ -49,10 +93,10 @@ export function hanzoClient(token, fetchImpl = fetch, base = hanzoBase()) {
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     const text = await response.text()
-    let json = null
+    let json: Record<string, unknown> | null = null
     if (text) {
       try {
-        json = JSON.parse(text)
+        json = JSON.parse(text) as Record<string, unknown>
       } catch {
         json = { detail: text }
       }
@@ -67,7 +111,7 @@ export function hanzoClient(token, fetchImpl = fetch, base = hanzoBase()) {
     return json
   }
 
-  async function bytes(path) {
+  async function bytes(path: string): Promise<{ body: Buffer; type: string }> {
     const response = await fetchImpl(`${root}${path}`, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: '*/*' },
@@ -76,8 +120,8 @@ export function hanzoClient(token, fetchImpl = fetch, base = hanzoBase()) {
     if (!response.ok) {
       let detail = `Hanzo answered ${response.status}`
       try {
-        const json = JSON.parse(body.toString('utf8'))
-        if (typeof json.detail === 'string' && json.detail) detail = json.detail
+        const parsed = JSON.parse(body.toString('utf8')) as { detail?: unknown }
+        if (typeof parsed.detail === 'string' && parsed.detail) detail = parsed.detail
       } catch {
         if (body.length && body.length < 500) detail = body.toString('utf8')
       }
@@ -95,16 +139,16 @@ export function hanzoClient(token, fetchImpl = fetch, base = hanzoBase()) {
     accounts() {
       return call('GET', '/v1/social/accounts?limit=1000')
     },
-    account(id) {
+    account(id: string) {
       return call('GET', `/v1/social/accounts/${encodeURIComponent(id)}`)
     },
-    createAccount(body) {
+    createAccount(body: unknown) {
       return call('POST', '/v1/social/accounts', body)
     },
-    setAccount(id, body) {
+    setAccount(id: string, body: unknown) {
       return call('PUT', `/v1/social/accounts/${encodeURIComponent(id)}`, body)
     },
-    deleteAccount(id) {
+    deleteAccount(id: string) {
       return call('DELETE', `/v1/social/accounts/${encodeURIComponent(id)}`)
     },
     /** Apps this org has sealed. The secret is not in the response. */
@@ -117,76 +161,76 @@ export function hanzoClient(token, fetchImpl = fetch, base = hanzoBase()) {
     posts() {
       return call('GET', '/v1/social/posts?limit=1000')
     },
-    getPost(id) {
+    getPost(id: string) {
       return call('GET', `/v1/social/posts/${encodeURIComponent(id)}`)
     },
-    createPost(body) {
+    createPost(body: unknown) {
       return call('POST', '/v1/social/posts', body)
     },
-    setPost(id, body) {
+    setPost(id: string, body: unknown) {
       return call('PUT', `/v1/social/posts/${encodeURIComponent(id)}`, body)
     },
-    publish(id) {
+    publish(id: string) {
       return call('POST', `/v1/social/posts/${encodeURIComponent(id)}/publish`)
     },
-    deletePost(id) {
+    deletePost(id: string) {
       return call('DELETE', `/v1/social/posts/${encodeURIComponent(id)}`)
     },
     whoami() {
       return call('GET', '/v1/iam/whoami')
     },
     /** OpenAI-compatible image generation. zen3-image is the native route. */
-    generateImage(body) {
+    generateImage(body: unknown) {
       return call('POST', '/v1/images/generations', body)
     },
     /** Async video job. Poll video(), then videoContent() for the MP4. */
-    startVideo(body) {
+    startVideo(body: unknown) {
       return call('POST', '/v1/videos/generations', body)
     },
-    video(id) {
+    video(id: string) {
       return call('GET', `/v1/videos/${encodeURIComponent(id)}`)
     },
-    videoContent(id) {
+    videoContent(id: string) {
       return bytes(`/v1/videos/${encodeURIComponent(id)}/content`)
     },
     models() {
       return call('GET', '/v1/models')
     },
-    provider(id) {
+    provider(id: string) {
       return call('GET', `/v1/provider/${encodeURIComponent(id)}`)
     },
-    runProvider(id, action, input) {
+    runProvider(id: string, action: string, input: unknown) {
       return call('POST', `/v1/provider/${encodeURIComponent(id)}/run`, { action, input })
     },
-    settings(product) {
+    settings(product: string) {
       return call('GET', `/v1/settings/${encodeURIComponent(product)}`)
     },
-    saveSettings(product, body) {
+    saveSettings(product: string, body: unknown) {
       return call('PUT', `/v1/settings/${encodeURIComponent(product)}`, body)
     },
-    library(query) {
+    library(query?: URLSearchParams) {
       const suffix = query && [...query].length ? `?${query}` : ''
       return call('GET', `/v1/library${suffix}`)
     },
-    libraryItem(id) {
+    libraryItem(id: string) {
       return call('GET', `/v1/library/${encodeURIComponent(id)}`)
     },
-    libraryKeep(body) {
+    libraryKeep(body: unknown) {
       return call('POST', '/v1/library', body)
     },
-    studioRun(body) {
+    studioRun(body: unknown) {
       return call('POST', '/v1/studio/runs', body)
     },
-    studioRunGet(id) {
+    studioRunGet(id: string) {
       return call('GET', `/v1/studio/runs/${encodeURIComponent(id)}`)
     },
-    chat(body) {
+    chat(body: unknown) {
       return call('POST', '/v1/chat/completions', body)
     },
-    cmsPublish(docType, body) {
+    cmsPublish(docType: string, body: unknown) {
       return call('POST', `/v1/framework/cms/${encodeURIComponent(docType)}`, body)
     },
-    cmsList(docType) {
+    cmsList(docType: string) {
       return call('GET', `/v1/framework/cms/${encodeURIComponent(docType)}`)
     },
   }

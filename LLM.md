@@ -14,9 +14,9 @@ and the native Go `/v1/social` contract (`hanzo.ai/zip/social` on `api.hanzo.ai`
 - **Production build**: `pnpm build` (`tsc --noEmit && hanzo serve build`) —
   emits `dist/index.html`, `dist/404.html`, and hashed `dist/assets/*`.
 - **Preview build**: `pnpm preview` (`hanzo serve preview --port 3300`).
-- **Server unit tests**: `pnpm test` (`node --test server/*.test.mjs`).
-- **Headless CDP E2E tests**: `pnpm e2e` (`node --test e2e/social.e2e.mjs`) —
-  drives headless Chrome/Chromium directly over raw CDP WebSocket + `server/http.mjs`
+- **Server unit tests**: `hanzo test` (`pnpm test`, native Node 24 `.ts` runner).
+- **Headless CDP E2E tests**: `hanzo test --e2e` (`pnpm e2e`, `e2e/social.e2e.ts`) —
+  drives headless Chrome/Chromium directly over raw CDP WebSocket + `server/http.ts`
   with deterministic in-process `/v1/social` and `/v1/provider` fixtures and zero
   external network traffic.
 
@@ -29,8 +29,8 @@ and the native Go `/v1/social` contract (`hanzo.ai/zip/social` on `api.hanzo.ai`
    provider tokens into the browser.
 3. **API Surface**: Frontend calls `/v1/social/*` (`summary`, `providers`,
    `accounts`, `posts`, `publish`, `channels`, `credentials`) and `/v1/provider`
-   on `api.hanzo.ai` (proxied locally by `hanzo serve` and `server/http.mjs`).
+   on `api.hanzo.ai` (proxied locally by `hanzo serve` and `server/http.ts`).
 4. **Runtime Deduplication**: `pnpm-workspace.yaml` pins singletons for
    `@hanzo/gui` and `@hanzogui/*` so React theme contexts never split.
 5. **No Foreign Tooling**: Never reintroduce `vite`, `@vitejs/plugin-react`,
-   `@hanzo/vite`, or `@playwright/test`. Use `hanzo serve` and native CDP (`e2e/social.e2e.mjs`).
+   `@hanzo/vite`, or `@playwright/test`. Use `hanzo build --web`, `hanzo serve`, `hanzo test`, and native CDP (`e2e/social.e2e.ts`).

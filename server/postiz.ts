@@ -11,13 +11,132 @@
 // the Library, Studio video.edit, /v1/provider/{id}/run, and /v1/settings/social.
 
 import { createHash } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { apiKeyFrom, HanzoError, hanzoClient } from './hanzo.mjs'
+import { apiKeyFrom, HanzoError, hanzoClient, type FetchLike, type HanzoClient } from './hanzo.ts'
 
-const WORKSPACE = { id: 'workspace', name: 'Workspace' }
+export interface PostizTool {
+  name: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+export interface PostizContext {
+  hanzo: HanzoClient
+  fetchRemote?: FetchLike
+}
+
+export interface PostizOptions {
+  client?: HanzoClient
+  fetchImpl?: FetchLike
+  base?: string
+  fetchRemote?: FetchLike
+}
+
+interface WorkspaceGroup {
+  id: string
+  name: string
+}
+
+interface NetworkRule {
+  name: string
+  text: number
+  needs: string
+  images: number
+  videos: number
+  mix: boolean
+}
+
+interface IntegrationRow {
+  id: string
+  name: string
+  identifier: string
+  picture: string | null
+  disabled: boolean
+  profile: string
+  customer: WorkspaceGroup
+}
+
+interface McpIntegration {
+  id: string
+  name: string
+  picture: string
+  platform: string
+}
+
+interface KeyValuePair {
+  key?: string
+  value?: unknown
+}
+
+interface PostBlock {
+  content?: unknown
+  attachments?: unknown
+}
+
+interface SocialPostInput {
+  integrationId?: string
+  isPremium?: boolean
+  date?: string
+  shortLink?: boolean
+  type?: string
+  postsAndComments?: PostBlock[]
+  settings?: KeyValuePair[]
+}
+
+interface ListedPost {
+  id: string
+  publishDate: string
+  state: 'QUEUE' | 'PUBLISHED' | 'ERROR' | 'DRAFT'
+  error: string | null
+  content: string
+  settings: Record<string, unknown>
+  group: string
+  integrationId: string
+  platform: string
+  integrationName: string
+}
+
+interface MediaRef {
+  id: string
+  path: string
+}
+
+interface MediaItem {
+  id: string
+  name: string
+  originalName: string
+  path: string
+  createdAt: string
+}
+
+interface ClipItem {
+  id: string
+  title: string
+  content: string
+  status: string
+  url?: string
+  thumbnail?: string
+}
+
+interface JsonRpcErrorReply {
+  jsonrpc: '2.0'
+  id: unknown
+  error: { code: number; message: string }
+}
+
+interface JsonRpcSuccessReply {
+  jsonrpc: '2.0'
+  id: unknown
+  result: unknown
+}
+
+type JsonRpcReply = JsonRpcSuccessReply | JsonRpcErrorReply
+
+const WORKSPACE: WorkspaceGroup = { id: 'workspace', name: 'Workspace' }
 
 /** What each network accepts. Same caps the composer checks before a post is stored. */
-const RULES = {
+const RULES: Record<string, NetworkRule> = {
   x: { name: 'X', text: 280, needs: 'text, or text with up to 4 images and 1 video', images: 4, videos: 1, mix: true },
   facebook: { name: 'Facebook', text: 63206, needs: 'text, images, or one video', images: 10, videos: 1, mix: true },
   instagram: { name: 'Instagram', text: 2200, needs: 'at least one image or video', images: 10, videos: 10, mix: true },
@@ -46,7 +165,7 @@ const SETTINGS_PRODUCT = 'social'
 
 const PROTOCOL = '2025-03-26'
 
-export const TOOLS = [
+export const TOOLS: PostizTool[] = [
   tool(
     'integrationList',
     'List connected social accounts. Optionally pass a group id from groupList; the only group is "workspace".',
@@ -250,11 +369,11 @@ export const TOOLS = [
   ),
 ]
 
-function tool(name, description, inputSchema) {
+function tool(name: string, description: string, inputSchema: Record<string, unknown>): PostizTool {
   return { name, description, inputSchema }
 }
 
-export function isPostizPath(url) {
+export function isPostizPath(url?: string): boolean {
   const path = (url || '/').split('?')[0]
   return (
     path === '/mcp' ||
@@ -269,7 +388,7 @@ export function isPostizPath(url) {
 }
 
 /** Connect-style middleware. Calls next() for every other path. */
-export function postizMiddleware(req, res, next) {
+export function postizMiddleware(req: IncomingMessage, res: ServerResponse, next: () => void): void {
   if (!isPostizPath(req.url)) {
     next()
     return
@@ -280,12 +399,16 @@ export function postizMiddleware(req, res, next) {
   })
 }
 
-export async function handlePostiz(req, res, options = {}) {
+export async function handlePostiz(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: PostizOptions = {},
+): Promise<void> {
   const url = new URL(req.url || '/', 'http://localhost')
   const key = apiKeyFrom(req.headers.authorization, url.pathname)
   if (!key) return json(res, 401, { message: 'Your Postiz instance rejected this API key' })
 
-  let hanzo
+  let hanzo: HanzoClient
   try {
     hanzo = options.client || hanzoClient(key, options.fetchImpl, options.base)
     await hanzo.probe()
@@ -299,21 +422,21 @@ export async function handlePostiz(req, res, options = {}) {
     })
   }
 
-  const ctx = { hanzo, fetchRemote: options.fetchRemote || fetch }
+  const ctx: PostizContext = { hanzo, fetchRemote: options.fetchRemote || fetch }
   if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/') || url.pathname === '/api/mcp' || url.pathname.startsWith('/api/mcp/')) {
     return mcp(req, res, ctx, url)
   }
   return rest(req, res, ctx, url)
 }
 
-async function mcp(req, res, ctx, url) {
+async function mcp(req: IncomingMessage, res: ServerResponse, ctx: PostizContext, url: URL): Promise<void> {
   if (req.method === 'DELETE') return empty(res, 200)
   if (req.method === 'GET') return json(res, 405, { message: 'This MCP server answers JSON on POST' })
   if (req.method !== 'POST') return json(res, 405, { message: 'POST only' })
 
   const body = await readJson(req)
   if (Array.isArray(body)) {
-    const out = []
+    const out: Array<JsonRpcReply | null> = []
     for (const message of body) out.push(await rpc(message, ctx, url))
     const replies = out.filter(Boolean)
     if (!replies.length) return empty(res, 202)
@@ -324,7 +447,7 @@ async function mcp(req, res, ctx, url) {
   return json(res, 200, reply)
 }
 
-async function rpc(message, ctx, url) {
+async function rpc(message: any, ctx: PostizContext, url: URL): Promise<JsonRpcReply | null> {
   if (!message || typeof message !== 'object') {
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } }
   }
@@ -342,7 +465,7 @@ async function rpc(message, ctx, url) {
   }
 }
 
-async function method(name, params, ctx, url) {
+async function method(name: string, params: Record<string, any>, ctx: PostizContext, url: URL): Promise<unknown> {
   if (name === 'initialize') {
     const requested = params?.protocolVersion
     return {
@@ -367,7 +490,12 @@ async function method(name, params, ctx, url) {
   throw new Error(`Unknown method ${name}`)
 }
 
-export async function callPostizTool(name, args, ctx, url) {
+export async function callPostizTool(
+  name: string,
+  args: Record<string, any>,
+  ctx: PostizContext,
+  url: URL,
+): Promise<unknown> {
   const { hanzo } = ctx
   switch (name) {
     case 'integrationList':
@@ -415,7 +543,7 @@ export async function callPostizTool(name, args, ctx, url) {
   }
 }
 
-async function rest(req, res, ctx, url) {
+async function rest(req: IncomingMessage, res: ServerResponse, ctx: PostizContext, url: URL): Promise<void> {
   const { hanzo } = ctx
   const path = url.pathname.replace(/^\/api/, '')
   const method = req.method || 'GET'
@@ -492,10 +620,10 @@ async function rest(req, res, ctx, url) {
   return json(res, 404, { message: 'not found' })
 }
 
-async function integrations(hanzo, group) {
+async function integrations(hanzo: HanzoClient, group?: string | null): Promise<IntegrationRow[]> {
   if (group && group !== WORKSPACE.id) return []
   const page = await hanzo.accounts()
-  const rows = Array.isArray(page?.data) ? page.data : []
+  const rows: any[] = Array.isArray(page?.data) ? page.data : []
   return rows.map((account) => ({
     id: String(account.id),
     name: String(account.handle || account.provider || account.id),
@@ -507,7 +635,7 @@ async function integrations(hanzo, group) {
   }))
 }
 
-function asMcpIntegration(row) {
+function asMcpIntegration(row: IntegrationRow): McpIntegration {
   return {
     id: row.id,
     name: row.name,
@@ -516,22 +644,22 @@ function asMcpIntegration(row) {
   }
 }
 
-async function schemaFor(hanzo, platform) {
+async function schemaFor(hanzo: HanzoClient, platform: string) {
   const rule = RULES[platform]
   if (!rule) return { rules: '', maxLength: 0, settings: 'No additional settings required', tools: [] }
-  let provider = null
+  let provider: any = null
   try {
     provider = await hanzo.provider(platform)
   } catch (error) {
     if (!(error instanceof HanzoError) || error.status !== 404) throw error
   }
-  const actions = Array.isArray(provider?.actions) ? provider.actions : []
+  const actions: any[] = Array.isArray(provider?.actions) ? provider.actions : []
   const tools = actions
     .filter((action) => action?.name)
     .map((action) => ({
       description: String(action.description || action.displayName || action.name),
       methodName: String(action.name),
-      dataSchema: (Array.isArray(action.props) ? action.props : []).map((prop) => ({
+      dataSchema: (Array.isArray(action.props) ? action.props : []).map((prop: any) => ({
         key: String(prop.name || ''),
         description: String(prop.description || prop.displayName || prop.name || ''),
         type: String(prop.type || 'string'),
@@ -539,7 +667,7 @@ async function schemaFor(hanzo, platform) {
     }))
   const postAction = actions.find((action) => /post|publish|upload/i.test(String(action.name || '')))
   const settings = postAction
-    ? (postAction.props || []).map((prop) => ({
+    ? (postAction.props || []).map((prop: any) => ({
         key: String(prop.name || ''),
         type: String(prop.type || 'string'),
         description: String(prop.description || prop.displayName || ''),
@@ -556,11 +684,15 @@ async function schemaFor(hanzo, platform) {
   }
 }
 
-async function schedule(hanzo, args, origin) {
-  const items = Array.isArray(args.socialPost) ? args.socialPost : null
+async function schedule(
+  hanzo: HanzoClient,
+  args: Record<string, any>,
+  origin: string,
+): Promise<{ output: Array<{ postId: string; integration: string; previewUrl: string }> | { errors: string } }> {
+  const items: SocialPostInput[] | null = Array.isArray(args.socialPost) ? args.socialPost : null
   if (!items?.length) return { output: { errors: 'socialPost must list at least one post' } }
   const accounts = await integrations(hanzo)
-  const made = []
+  const made: Array<{ postId: string; integration: string; previewUrl: string }> = []
   for (const item of items) {
     const account = accounts.find((row) => row.id === item.integrationId)
     if (!account) {
@@ -585,7 +717,7 @@ async function schedule(hanzo, args, origin) {
     const type = item.type === 'now' || item.type === 'schedule' || item.type === 'draft' ? item.type : 'draft'
     let scheduleAt = 0
     if (type === 'schedule') {
-      const when = Date.parse(item.date)
+      const when = Date.parse(item.date ?? '')
       if (Number.isNaN(when)) return { output: { errors: 'A scheduled post needs date as a UTC timestamp.' } }
       scheduleAt = Math.floor(when / 1000)
     }
@@ -617,7 +749,7 @@ async function schedule(hanzo, args, origin) {
   return { output: made }
 }
 
-async function listPosts(hanzo, args) {
+async function listPosts(hanzo: HanzoClient, args: Record<string, any>): Promise<ListedPost[]> {
   if (args.customer && args.customer !== WORKSPACE.id) return []
   const start = Date.parse(args.startDate || '')
   const end = Date.parse(args.endDate || '')
@@ -628,7 +760,7 @@ async function listPosts(hanzo, args) {
   const accounts = await integrations(hanzo)
   const stored = await loadPostsConfig(hanzo)
   const byId = new Map(accounts.map((row) => [row.id, row]))
-  const rows = Array.isArray(page?.data) ? page.data : []
+  const rows: any[] = Array.isArray(page?.data) ? page.data : []
   return rows
     .filter((post) => {
       const seconds = post.scheduleAt > 0 ? post.scheduleAt : post.createdAt || post.updatedAt || 0
@@ -652,7 +784,7 @@ async function listPosts(hanzo, args) {
     })
 }
 
-function asPublicPost(post) {
+function asPublicPost(post: ListedPost) {
   return {
     id: post.id,
     content: post.content,
@@ -669,15 +801,15 @@ function asPublicPost(post) {
   }
 }
 
-function publicToSocial(body) {
-  const posts = Array.isArray(body?.posts) ? body.posts : []
+function publicToSocial(body: any): SocialPostInput[] {
+  const posts: any[] = Array.isArray(body?.posts) ? body.posts : []
   return posts.map((post) => ({
     integrationId: post?.integration?.id,
     date: body?.date,
     type: body?.type || 'draft',
-    postsAndComments: (Array.isArray(post?.value) ? post.value : [{}]).map((value) => ({
+    postsAndComments: (Array.isArray(post?.value) ? post.value : [{}]).map((value: any) => ({
       content: value?.content || '',
-      attachments: (Array.isArray(value?.image) ? value.image : []).map((image) =>
+      attachments: (Array.isArray(value?.image) ? value.image : []).map((image: any) =>
         typeof image === 'string' ? image : image?.path,
       ),
     })),
@@ -685,7 +817,10 @@ function publicToSocial(body) {
   }))
 }
 
-async function removePost(hanzo, id) {
+async function removePost(
+  hanzo: HanzoClient,
+  id: unknown,
+): Promise<{ output: { postId: string; errors?: undefined } | { errors: string; postId?: undefined } }> {
   if (!id) return { output: { errors: 'Pass the id of the post to delete.' } }
   try {
     await hanzo.deletePost(String(id))
@@ -696,7 +831,7 @@ async function removePost(hanzo, id) {
   }
 }
 
-async function loadPostsConfig(hanzo) {
+async function loadPostsConfig(hanzo: HanzoClient): Promise<Record<string, Record<string, unknown>>> {
   try {
     const view = await hanzo.settings(SETTINGS_PRODUCT)
     const config = view?.config && typeof view.config === 'object' && !Array.isArray(view.config) ? view.config : {}
@@ -707,11 +842,18 @@ async function loadPostsConfig(hanzo) {
   }
 }
 
-async function mergeSettings(hanzo, id, pairs) {
+async function mergeSettings(
+  hanzo: HanzoClient,
+  id: string,
+  pairs: KeyValuePair[],
+): Promise<Record<string, unknown>> {
   const view = await hanzo.settings(SETTINGS_PRODUCT)
-  const config = view?.config && typeof view.config === 'object' && !Array.isArray(view.config) ? { ...view.config } : {}
-  const posts = config.posts && typeof config.posts === 'object' && !Array.isArray(config.posts) ? { ...config.posts } : {}
-  const prev = posts[id] && typeof posts[id] === 'object' && !Array.isArray(posts[id]) ? { ...posts[id] } : {}
+  const config: Record<string, any> =
+    view?.config && typeof view.config === 'object' && !Array.isArray(view.config) ? { ...view.config } : {}
+  const posts: Record<string, any> =
+    config.posts && typeof config.posts === 'object' && !Array.isArray(config.posts) ? { ...config.posts } : {}
+  const prev: Record<string, unknown> =
+    posts[id] && typeof posts[id] === 'object' && !Array.isArray(posts[id]) ? { ...posts[id] } : {}
   for (const pair of pairs) {
     if (pair && typeof pair.key === 'string' && pair.key) prev[pair.key] = pair.value
   }
@@ -721,10 +863,13 @@ async function mergeSettings(hanzo, id, pairs) {
   return prev
 }
 
-async function updateSettings(hanzo, args) {
+async function updateSettings(
+  hanzo: HanzoClient,
+  args: Record<string, any>,
+): Promise<{ output: { postId: string; publishDate: string; errors?: undefined } | { errors: string } }> {
   const id = String(args.id || '')
   if (!id) return { output: { errors: 'Pass the id of the post.' } }
-  let post
+  let post: any
   try {
     post = await hanzo.getPost(id)
   } catch (error) {
@@ -743,13 +888,13 @@ async function updateSettings(hanzo, args) {
   return { output: { postId: id, publishDate: new Date(seconds * 1000).toISOString() } }
 }
 
-async function trigger(hanzo, args) {
+async function trigger(hanzo: HanzoClient, args: Record<string, any>) {
   const rows = await integrations(hanzo)
   const account = rows.find((row) => row.id === args.integrationId)
   if (!account) {
     return { output: 'Integration not found, use integrationList to get a valid integration id' }
   }
-  const input = {}
+  const input: Record<string, unknown> = {}
   for (const pair of Array.isArray(args.dataSchema) ? args.dataSchema : []) {
     if (pair && typeof pair.key === 'string') input[pair.key] = pair.value
   }
@@ -764,7 +909,7 @@ async function trigger(hanzo, args) {
   }
 }
 
-async function generateImage(hanzo, args, fetchRemote) {
+async function generateImage(hanzo: HanzoClient, args: Record<string, any>, fetchRemote?: FetchLike) {
   const prompt = String(args.prompt || '').trim()
   if (!prompt) return { error: 'prompt is required' }
   try {
@@ -795,9 +940,9 @@ async function generateImage(hanzo, args, fetchRemote) {
   }
 }
 
-async function videoOptions(hanzo) {
+async function videoOptions(hanzo: HanzoClient) {
   const catalog = await hanzo.models()
-  const models = Array.isArray(catalog?.data) ? catalog.data : []
+  const models: any[] = Array.isArray(catalog?.data) ? catalog.data : []
   const video = models
     .filter((model) => Array.isArray(model.outputs) && model.outputs.includes('video'))
     .map((model) => ({
@@ -814,15 +959,15 @@ async function videoOptions(hanzo) {
   return { video }
 }
 
-async function generateVideo(hanzo, args) {
-  const params = {}
+async function generateVideo(hanzo: HanzoClient, args: Record<string, any>) {
+  const params: Record<string, any> = {}
   for (const pair of Array.isArray(args.customParams) ? args.customParams : []) {
     if (pair && typeof pair.key === 'string') params[pair.key] = pair.value
   }
   const prompt = String(params.prompt || params.text || '').trim()
   if (!args.identifier) return { error: 'identifier is a type from generateVideoOptions' }
   if (!prompt) return { error: 'customParams must include prompt' }
-  const body = {
+  const body: { model: string; prompt: string; size: string; seconds?: number } = {
     model: String(args.identifier),
     prompt,
     size: typeof params.size === 'string' && params.size ? params.size : args.output === 'vertical' ? '720x1280' : '1280x720',
@@ -837,12 +982,12 @@ async function generateVideo(hanzo, args) {
   }
 }
 
-async function videoFunction(hanzo, args) {
+async function videoFunction(hanzo: HanzoClient, args: Record<string, any>) {
   if (args.functionName !== 'spec') {
     return { error: `Function ${args.functionName || ''} is not on this model. Call spec.` }
   }
   const catalog = await hanzo.models()
-  const models = Array.isArray(catalog?.data) ? catalog.data : []
+  const models: any[] = Array.isArray(catalog?.data) ? catalog.data : []
   const model = models.find((item) => item.id === args.identifier)
   if (!model) return { error: `Model ${args.identifier} is not in the catalog.` }
   return {
@@ -853,7 +998,7 @@ async function videoFunction(hanzo, args) {
   }
 }
 
-async function videoStatus(hanzo, jobId) {
+async function videoStatus(hanzo: HanzoClient, jobId: unknown) {
   if (!jobId) return { error: 'jobId is required' }
   try {
     const job = await hanzo.video(String(jobId))
@@ -885,11 +1030,11 @@ async function videoStatus(hanzo, jobId) {
   }
 }
 
-async function startClipping(hanzo, args) {
+async function startClipping(hanzo: HanzoClient, args: Record<string, any>) {
   const address = publicUrl(args.url)
   if (!address) return { error: 'url must be a public http(s) address' }
   if (args.fit !== 'crop' && args.fit !== 'blur') return { error: 'fit must be crop or blur' }
-  const clips = Number.isInteger(args.clips) ? args.clips : 5
+  const clips = Number.isInteger(args.clips) ? Number(args.clips) : 5
   if (clips < 1 || clips > 10) return { error: 'clips must be from 1 to 10' }
   const integrations = Array.isArray(args.integrations) ? args.integrations.map(String).slice(0, 20) : []
   try {
@@ -919,12 +1064,12 @@ async function startClipping(hanzo, args) {
   }
 }
 
-async function clippingStatus(hanzo, clippingId) {
+async function clippingStatus(hanzo: HanzoClient, clippingId: unknown) {
   if (!clippingId) return { error: 'clippingId is required' }
   try {
     const run = await hanzo.studioRunGet(String(clippingId))
     const status = mediaState(run?.status)
-    const clips = (Array.isArray(run?.outputs) ? run.outputs : []).map((item) => ({
+    const clips: ClipItem[] = (Array.isArray(run?.outputs) ? run.outputs : []).map((item: any) => ({
       id: String(item.id || ''),
       title: String(item.name || run.title || 'Clip'),
       content: String(item.name || run.text || ''),
@@ -946,13 +1091,13 @@ async function clippingStatus(hanzo, clippingId) {
   }
 }
 
-async function draftClips(hanzo, clippingId, run, clips) {
-  const integrations = Array.isArray(run?.input?.integrations) ? run.input.integrations.map(String) : []
-  const ready = clips.filter((clip) => clip.url)
+async function draftClips(hanzo: HanzoClient, clippingId: string, run: any, clips: ClipItem[]): Promise<void> {
+  const integrations: string[] = Array.isArray(run?.input?.integrations) ? run.input.integrations.map(String) : []
+  const ready = clips.filter((clip): clip is ClipItem & { url: string } => Boolean(clip.url))
   if (!integrations.length || !ready.length) return
   const view = await hanzo.settings(SETTINGS_PRODUCT).catch(() => ({ config: {} }))
-  const config = view?.config && typeof view.config === 'object' ? { ...view.config } : {}
-  const drafted = config.clipDrafts && typeof config.clipDrafts === 'object' ? { ...config.clipDrafts } : {}
+  const config: Record<string, any> = view?.config && typeof view.config === 'object' ? { ...view.config } : {}
+  const drafted: Record<string, any> = config.clipDrafts && typeof config.clipDrafts === 'object' ? { ...config.clipDrafts } : {}
   if (drafted[clippingId]) return
   const accounts = await integrationsListSafe(hanzo)
   for (const clip of ready) {
@@ -973,11 +1118,15 @@ async function draftClips(hanzo, clippingId, run, clips) {
   await hanzo.saveSettings(SETTINGS_PRODUCT, { config })
 }
 
-async function integrationsListSafe(hanzo) {
+async function integrationsListSafe(hanzo: HanzoClient): Promise<IntegrationRow[]> {
   return integrations(hanzo)
 }
 
-async function keepRemote(hanzo, value, fetchRemote) {
+async function keepRemote(
+  hanzo: HanzoClient,
+  value: unknown,
+  fetchRemote?: FetchLike,
+): Promise<{ id: string; path: string; status: 'ready'; error?: undefined } | { error: string }> {
   const address = publicUrl(value)
   if (!address) return { error: 'url must be a public http(s) address' }
   try {
@@ -1003,11 +1152,11 @@ async function keepRemote(hanzo, value, fetchRemote) {
   }
 }
 
-async function mediaLibrary(hanzo, args) {
+async function mediaLibrary(hanzo: HanzoClient, args: Record<string, any>) {
   const search = String(args.search || '')
   const pageNo = Number(args.page) > 0 ? Number(args.page) : 1
   let cursor = ''
-  let page = { data: [], next: '' }
+  let page: { data?: any[]; next?: string } = { data: [], next: '' }
   for (let i = 0; i < pageNo; i += 1) {
     const query = new URLSearchParams()
     if (search) query.set('search', search)
@@ -1016,14 +1165,14 @@ async function mediaLibrary(hanzo, args) {
     cursor = page?.next || ''
     if (!cursor) break
   }
-  const rows = Array.isArray(page?.data) ? page.data : []
+  const rows: any[] = Array.isArray(page?.data) ? page.data : []
   return {
     pages: cursor ? pageNo + 1 : pageNo,
     output: rows.slice(0, 18).map(asMedia),
   }
 }
 
-async function mediaStatus(hanzo, id) {
+async function mediaStatus(hanzo: HanzoClient, id: unknown) {
   if (!id) return { error: 'id is required' }
   try {
     const item = await hanzo.libraryItem(String(id))
@@ -1034,12 +1183,12 @@ async function mediaStatus(hanzo, id) {
   }
 }
 
-function mediaRef(item) {
+function mediaRef(item: any): MediaRef {
   const path = String(item?.url || item?.download || '')
   return { id: String(item?.id || path), path }
 }
 
-function asMedia(item) {
+function asMedia(item: any): MediaItem {
   const ref = mediaRef(item)
   const name = String(item?.name || ref.path.split('/').pop() || ref.id)
   return {
@@ -1051,16 +1200,16 @@ function asMedia(item) {
   }
 }
 
-function mediaState(status) {
+function mediaState(status: unknown): 'completed' | 'failed' | 'pending' {
   const value = String(status || '').toLowerCase()
   if (['completed', 'succeeded', 'success', 'done'].includes(value)) return 'completed'
   if (['failed', 'error', 'cancelled', 'canceled'].includes(value)) return 'failed'
   return 'pending'
 }
 
-function publicUrl(value) {
+function publicUrl(value: unknown): URL | null {
   if (typeof value !== 'string') return null
-  let url
+  let url: URL
   try {
     url = new URL(value)
   } catch {
@@ -1076,7 +1225,7 @@ function publicUrl(value) {
   return url
 }
 
-function guessMime(pathname) {
+function guessMime(pathname: string): string {
   if (/\.(mp4|m4v|mov|webm)$/i.test(pathname)) return 'video/mp4'
   if (/\.png$/i.test(pathname)) return 'image/png'
   if (/\.gif$/i.test(pathname)) return 'image/gif'
@@ -1084,11 +1233,11 @@ function guessMime(pathname) {
   return 'image/jpeg'
 }
 
-function digest(value) {
+function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 32)
 }
 
-async function me(hanzo) {
+async function me(hanzo: HanzoClient) {
   try {
     const who = await hanzo.whoami()
     const org = who?.organization || who?.org || who?.owner || {}
@@ -1104,14 +1253,14 @@ async function me(hanzo) {
   }
 }
 
-function stateOf(status) {
+function stateOf(status: unknown): 'QUEUE' | 'PUBLISHED' | 'ERROR' | 'DRAFT' {
   if (status === 'scheduled' || status === 'publishing') return 'QUEUE'
   if (status === 'published') return 'PUBLISHED'
   if (status === 'failed') return 'ERROR'
   return 'DRAFT'
 }
 
-function plain(value) {
+function plain(value: unknown): string {
   return String(value || '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n')
@@ -1126,22 +1275,22 @@ function plain(value) {
     .trim()
 }
 
-function mediaOf(attachments) {
+function mediaOf(attachments: unknown): string[] {
   if (!Array.isArray(attachments)) return []
   return attachments
-    .map((item) => (typeof item === 'string' ? item : item?.path))
-    .filter((item) => typeof item === 'string' && item)
+    .map((item: any) => (typeof item === 'string' ? item : item?.path))
+    .filter((item): item is string => typeof item === 'string' && Boolean(item))
 }
 
-function originOf(url) {
+function originOf(url: URL): string {
   return process.env.PUBLIC_ORIGIN?.replace(/\/+$/, '') || `${url.protocol}//${url.host}`
 }
 
-function readJson(req) {
+function readJson(req: IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {
-    const chunks = []
+    const chunks: Uint8Array[] = []
     let size = 0
-    req.on('data', (chunk) => {
+    req.on('data', (chunk: Buffer | Uint8Array) => {
       size += chunk.length
       if (size > 1_000_000) {
         reject(new Error('The request body is larger than 1 MB.'))
@@ -1162,7 +1311,7 @@ function readJson(req) {
   })
 }
 
-function json(res, status, body) {
+function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -1172,15 +1321,15 @@ function json(res, status, body) {
   res.end(payload)
 }
 
-function empty(res, status) {
+function empty(res: ServerResponse, status: number): void {
   res.writeHead(status, { 'cache-control': 'no-store' })
   res.end()
 }
 
-async function generatePost(hanzo, args = {}) {
+async function generatePost(hanzo: HanzoClient, args: Record<string, any> = {}) {
   const prompt = String(args.prompt || args.brief || args.content || '').trim()
   if (!prompt) return { error: 'prompt is required' }
-  const platforms = Array.isArray(args.platforms) ? args.platforms.map(String) : ['x', 'linkedin', 'hanzo-cms']
+  const platforms: string[] = Array.isArray(args.platforms) ? args.platforms.map(String) : ['x', 'linkedin', 'hanzo-cms']
   try {
     const res = await hanzo.chat({
       model: process.env.HANZO_CHAT_MODEL || 'zen',
@@ -1208,7 +1357,7 @@ async function generatePost(hanzo, args = {}) {
   }
 }
 
-async function publishCms(hanzo, args = {}) {
+async function publishCms(hanzo: HanzoClient, args: Record<string, any> = {}) {
   const title = String(args.title || '').trim() || 'Untitled'
   const slug =
     String(args.slug || '')
@@ -1221,7 +1370,9 @@ async function publishCms(hanzo, args = {}) {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '')
   const body = String(args.body || args.content || '')
-  const docType = ['Post', 'Article', 'Page'].includes(args.collection) ? args.collection : 'Post'
+  const docType = typeof args.collection === 'string' && ['Post', 'Article', 'Page'].includes(args.collection)
+    ? args.collection
+    : 'Post'
   const payload = {
     title,
     slug,
@@ -1268,10 +1419,10 @@ async function publishCms(hanzo, args = {}) {
   }
 }
 
-async function analyticsFor(hanzo, integrationId) {
+async function analyticsFor(hanzo: HanzoClient, integrationId: string) {
   const page = await hanzo.posts().catch(() => ({ data: [] }))
-  const rows = (Array.isArray(page?.data) ? page.data : []).filter(
-    (p) => !integrationId || p.accountId === integrationId || p.channel === integrationId,
+  const rows: any[] = (Array.isArray(page?.data) ? page.data : []).filter(
+    (p: any) => !integrationId || p.accountId === integrationId || p.channel === integrationId,
   )
   const published = rows.filter((p) => p.status === 'published').length
   const scheduled = rows.filter((p) => p.status === 'scheduled').length

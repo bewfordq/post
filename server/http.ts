@@ -1,26 +1,33 @@
-// The production process for Hanzo Social.
+// The production process for Hanzo Post.
 //
 // Two doors on one process:
 //   Postiz clients  — /mcp, /api/mcp, /public/v1, /api/public/v1
 //   Hanzo clients   — /v1, including /v1/social, proxied to HANZO_API
 // Everything else is the app.
 //
-// social.hanzo.ai serves both doors. Postiz clients use /mcp. Native agents
-// use POST /v1/social/mcp, the same `social` tool as api.hanzo.ai/v1/mcp, with
-// the scheduling, media, image, video, and clipping operations included.
+// social.hanzo.ai and post.hanzo.ai serve both doors. Postiz clients use /mcp.
+// Native agents use POST /v1/social/mcp, the same `social` tool as
+// api.hanzo.ai/v1/mcp, with scheduling, media, image, video, and clipping.
 // The rest of /v1, including /v1/social/accounts and /v1/social/posts, is proxied.
 
-import { createServer, request as httpRequest } from 'node:http'
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type OutgoingHttpHeaders,
+  type ServerResponse,
+} from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { handleAgent, isAgentPath } from './agent.mjs'
-import { isPostizPath, postizMiddleware } from './postiz.mjs'
+import { handleAgent, isAgentPath } from './agent.ts'
+import { isPostizPath, postizMiddleware } from './postiz.ts'
 
 const defaultRoot = fileURLToPath(new URL('../dist', import.meta.url))
-const types = {
+const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -45,13 +52,13 @@ const hop = new Set([
 ])
 
 /** True for the Hanzo API (/v1/social and the rest of /v1), never for Postiz or the agent MCP. */
-export function isApiPath(url) {
+export function isApiPath(url?: string): boolean {
   const path = (url || '/').split('?')[0]
   if (isAgentPath(path)) return false
   return path === '/v1' || path.startsWith('/v1/')
 }
 
-function fileFor(root, url) {
+function fileFor(root: string, url?: string): string | null {
   const pathname = decodeURIComponent((url || '/').split('?')[0])
   const relative = normalize(pathname).replace(/^(\.\.[/\\])+/, '')
   const path = join(root, relative)
@@ -61,7 +68,7 @@ function fileFor(root, url) {
   return existsSync(index) ? index : null
 }
 
-function serveSpa(req, res, root) {
+function serveSpa(req: IncomingMessage, res: ServerResponse, root: string): void {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { allow: 'GET, HEAD' })
     res.end()
@@ -81,8 +88,8 @@ function serveSpa(req, res, root) {
   createReadStream(file).pipe(res)
 }
 
-function copyHeaders(source) {
-  const headers = {}
+function copyHeaders(source: IncomingHttpHeaders): OutgoingHttpHeaders {
+  const headers: OutgoingHttpHeaders = {}
   for (const [key, value] of Object.entries(source)) {
     if (value == null || hop.has(key.toLowerCase())) continue
     headers[key] = value
@@ -91,8 +98,8 @@ function copyHeaders(source) {
 }
 
 /** Stream a /v1 request to the Hanzo API. Postiz paths must not reach this. */
-export function proxyApi(req, res, targetOrigin) {
-  let upstream
+export function proxyApi(req: IncomingMessage, res: ServerResponse, targetOrigin: string): void {
+  let upstream: URL
   try {
     upstream = new URL(targetOrigin)
   } catch {
@@ -129,14 +136,19 @@ export function proxyApi(req, res, targetOrigin) {
   req.pipe(proxyReq)
 }
 
+export interface HandlerOptions {
+  root?: string
+  upstream?: string
+}
+
 /**
  * Postiz paths are answered here. /v1 is proxied. Every other path is the app.
  * `upstream` defaults to HANZO_API, then https://api.hanzo.ai.
  */
-export function createHandler(options = {}) {
+export function createHandler(options: HandlerOptions = {}) {
   const root = options.root || defaultRoot
   const upstream = options.upstream || process.env.HANZO_API || 'https://api.hanzo.ai'
-  return (req, res) => {
+  return (req: IncomingMessage, res: ServerResponse): void => {
     if (isAgentPath(req.url)) {
       handleAgent(req, res).catch((error) => {
         if (res.headersSent) return
@@ -157,7 +169,7 @@ export function createHandler(options = {}) {
   }
 }
 
-function startedDirectly() {
+function startedDirectly(): boolean {
   const entry = process.argv[1]
   if (!entry) return false
   try {

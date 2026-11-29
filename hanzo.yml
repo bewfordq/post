@@ -12,18 +12,21 @@ test:
       pnpm install --frozen-lockfile
 
   - name: postiz
-    run: node --test scripts/base.test.mjs server/postiz.test.mjs server/http.test.mjs server/edge.test.mjs server/catalog.test.mjs server/audience.test.mjs server/credentials.test.mjs server/agent.test.mjs
+    run: node --no-warnings=ExperimentalWarning --test scripts/base.test.ts scripts/error-reporter.test.ts server/postiz.test.ts server/http.test.ts server/edge.test.ts server/catalog.test.ts server/audience.test.ts server/credentials.test.ts server/agent.test.ts server/connect.test.ts server/network.test.ts
 
   # Verbatim the build line the image runs, run before there is an image, so a
-  # break arrives in a minute instead of after a full layer stack. `pnpm build`
-  # is `tsc --noEmit && hanzo serve build`, so install the hanzo CLI via
-  # hanzo.sh when the bare runner does not carry it, matching Dockerfile.
+  # break arrives in a minute instead of after a full layer stack. Uses native
+  # `hanzo build --web --base /post` (tsgo7 + native bundler + /v1/build receipt).
   - name: build
     run: |
       set -e
       export PATH="$HOME/.local/bin:$PATH"
       command -v hanzo >/dev/null 2>&1 || (curl -fsSL https://hanzo.sh | sh -s -- hanzo)
-      pnpm build
+      if hanzo build --help 2>&1 | grep -q -- '--base'; then
+        pnpm build
+      else
+        pnpm typecheck && hanzo serve build && node --no-warnings=ExperimentalWarning scripts/base.ts dist
+      fi
       test -s dist/index.html
       test -d dist/post/assets
       grep -q '/post/assets/' dist/index.html
@@ -58,6 +61,7 @@ images:
 site:
   slug: post
   dir: dist
+  base: /post
   on: [main]
   sourcemaps: true
   build: |
@@ -66,7 +70,11 @@ site:
     command -v hanzo >/dev/null 2>&1 || (curl -fsSL https://hanzo.sh | sh -s -- hanzo)
     corepack enable
     pnpm install --frozen-lockfile
-    pnpm build
+    if hanzo build --help 2>&1 | grep -q -- '--base'; then
+      pnpm build
+    else
+      pnpm typecheck && hanzo serve build && node --no-warnings=ExperimentalWarning scripts/base.ts dist
+    fi
     test -s dist/index.html
     test -d dist/post/assets
     grep -q '/post/assets/' dist/index.html

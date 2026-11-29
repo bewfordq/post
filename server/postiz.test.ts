@@ -1,23 +1,59 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import test from 'node:test'
 
-import { handlePostiz } from './postiz.mjs'
+import type { FetchLike } from './hanzo.ts'
+import { handlePostiz } from './postiz.ts'
 
 const KEY = 'hanzo-test-key'
 
-function hanzo() {
-  const posts = []
-  let config = { posts: {} }
-  const library = []
+interface MockPost {
+  id: string
+  content: string
+  channel: string
+  media: string[]
+  status: string
+  scheduleAt: number
+  accountId: string
+  externalId?: string
+  createdAt: number
+  updatedAt: number
+}
+
+interface MockLibraryItem {
+  id: string
+  name: string
+  url: string
+  created: string
+  kind: string
+}
+
+interface MockConfig {
+  posts: Record<string, Record<string, unknown>>
+  clipDrafts?: Record<string, boolean>
+}
+
+interface MockHanzo {
+  posts: MockPost[]
+  config: () => MockConfig
+  library: MockLibraryItem[]
+  fetch: FetchLike
+}
+
+function hanzo(): MockHanzo {
+  const posts: MockPost[] = []
+  let config: MockConfig = { posts: {} }
+  const library: MockLibraryItem[] = []
   return {
     posts,
     config: () => config,
     library,
-    fetch(url, init) {
-      const path = new URL(url).pathname
+    fetch: async (url, init) => {
+      const path = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).pathname
       const method = init?.method || 'GET'
-      const auth = init.headers.authorization
+      const headers = (init?.headers || {}) as Record<string, string>
+      const auth = headers.authorization
       if (auth !== `Bearer ${KEY}`) {
         return json(401, { detail: 'a validated principal is required' })
       }
@@ -55,9 +91,9 @@ function hanzo() {
         if (!row) return json(404, { detail: 'not found' })
         return json(200, row)
       }
-      if (path === '/v1/social/posts' && init.method === 'POST') {
-        const body = JSON.parse(init.body)
-        const row = {
+      if (path === '/v1/social/posts' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}'))
+        const row: MockPost = {
           id: `post_${posts.length + 1}`,
           ...body,
           accountId: '',
@@ -67,16 +103,17 @@ function hanzo() {
         posts.push(row)
         return json(201, row)
       }
-      if (init.method === 'POST' && path.endsWith('/publish')) {
+      if (method === 'POST' && path.endsWith('/publish')) {
         const id = path.split('/')[4]
         const row = posts.find((post) => post.id === id)
+        if (!row) return json(404, { detail: 'not found' })
         row.status = 'published'
         row.accountId = 'acct_x'
         row.externalId = 'ext_1'
         return json(200, row)
       }
-      if (init.method === 'DELETE' && path.startsWith('/v1/social/posts/')) {
-        const id = decodeURIComponent(path.split('/').pop())
+      if (method === 'DELETE' && path.startsWith('/v1/social/posts/')) {
+        const id = decodeURIComponent(path.split('/').pop() || '')
         const index = posts.findIndex((post) => post.id === id)
         if (index < 0) return json(404, { detail: 'not found' })
         posts.splice(index, 1)
@@ -89,7 +126,7 @@ function hanzo() {
         return json(200, { product: 'social', config, secretKeys: [] })
       }
       if (path === '/v1/settings/social' && method === 'PUT') {
-        config = JSON.parse(init.body).config
+        config = JSON.parse(String(init?.body || '{}')).config
         return json(200, { product: 'social', config, secretKeys: [] })
       }
       if (path === '/v1/provider/x' && method === 'GET') {
@@ -105,7 +142,7 @@ function hanzo() {
         })
       }
       if (path === '/v1/provider/x/run' && method === 'POST') {
-        const body = JSON.parse(init.body)
+        const body = JSON.parse(String(init?.body || '{}'))
         return json(200, { ok: true, output: [{ id: 'mention_1', word: body.input.word }] })
       }
       if (path === '/v1/models') {
@@ -126,7 +163,7 @@ function hanzo() {
         return json(200, { data: [{ b64_json: Buffer.from('png').toString('base64') }] })
       }
       if (path === '/v1/videos/generations' && method === 'POST') {
-        const body = JSON.parse(init.body)
+        const body = JSON.parse(String(init?.body || '{}'))
         return json(200, { id: 'vid_1', status: 'queued', model: body.model })
       }
       if (path === '/v1/videos/vid_1' && method === 'GET') {
@@ -139,8 +176,8 @@ function hanzo() {
         return json(200, { data: library, next: '' })
       }
       if (path === '/v1/library' && method === 'POST') {
-        const body = JSON.parse(init.body)
-        const item = {
+        const body = JSON.parse(String(init?.body || '{}'))
+        const item: MockLibraryItem = {
           id: `lib_${library.length + 1}`,
           name: body.name,
           url: `https://library.example/${body.name}`,
@@ -157,7 +194,7 @@ function hanzo() {
         return json(200, item)
       }
       if (path === '/v1/studio/runs' && method === 'POST') {
-        const body = JSON.parse(init.body)
+        const body = JSON.parse(String(init?.body || '{}'))
         return json(201, { id: 'run_1', status: 'completed', title: 'Clip', input: body.input, outputs: [] })
       }
       if (path === '/v1/studio/runs/run_1' && method === 'GET') {
@@ -175,7 +212,7 @@ function hanzo() {
         })
       }
       if (path === '/v1/framework/cms/Post' && method === 'POST') {
-        const body = JSON.parse(init.body)
+        const body = JSON.parse(String(init?.body || '{}'))
         return json(201, { name: 'cms_1', ...body })
       }
       if (path === '/v1/framework/cms/Post' && method === 'GET') {
@@ -186,40 +223,40 @@ function hanzo() {
   }
 }
 
-function json(status, body) {
+function json(status: number, body: unknown): Response {
   return raw(status, Buffer.from(body == null ? '' : JSON.stringify(body)), 'application/json')
 }
 
-function raw(status, body, type) {
+function raw(status: number, body: Buffer, type: string): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
-    headers: { get: (name) => (name.toLowerCase() === 'content-type' ? type : null) },
+    headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? type : null) },
     async text() {
       return body.toString('utf8')
     },
     async arrayBuffer() {
       return body
     },
-  }
+  } as unknown as Response
 }
 
-function listen(mock) {
+function listen(mock: MockHanzo): Promise<{ server: Server; port: number }> {
   const server = createServer((req, res) => {
-    handlePostiz(req, res, { fetchImpl: mock.fetch, base: 'http://hanzo.test' }).catch((error) => {
+    handlePostiz(req, res, { fetchImpl: mock.fetch, base: 'http://hanzo.test' }).catch((error: unknown) => {
       res.writeHead(500, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ message: error.message }))
+      res.end(JSON.stringify({ message: error instanceof Error ? error.message : String(error) }))
     })
   })
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
+      const address = server.address() as AddressInfo
       resolve({ server, port: address.port })
     })
   })
 }
 
-async function rpc(port, key, message) {
+async function rpc(port: number, key: string, message: unknown): Promise<{ status: number; body: any }> {
   const response = await fetch(`http://127.0.0.1:${port}/api/mcp`, {
     method: 'POST',
     headers: {
@@ -262,7 +299,7 @@ test('tools/list exposes the Postiz tools a self-hosted connection requires', as
   try {
     const listed = await rpc(port, KEY, { jsonrpc: '2.0', id: 2, method: 'tools/list' })
     assert.equal(listed.status, 200)
-    const names = listed.body.result.tools.map((item) => item.name)
+    const names = listed.body.result.tools.map((item: { name: string }) => item.name)
     for (const required of [
       'integrationList',
       'integrationSchedulePostTool',
@@ -303,7 +340,7 @@ test('listing, scheduling, publishing, and deleting use the Hanzo social API', a
     })
     const accounts = listed.body.result.structuredContent.output
     assert.deepEqual(
-      accounts.map((account) => account.platform),
+      accounts.map((account: { platform: string }) => account.platform),
       ['x', 'threads'],
     )
     assert.equal(accounts[0].id, 'acct_x')
@@ -442,7 +479,7 @@ test('image, video, library, provider actions, settings, and clipping call Hanzo
       params: { name: 'generateVideoOptions', arguments: {} },
     })
     assert.deepEqual(
-      options.body.result.structuredContent.video.map((item) => item.type),
+      options.body.result.structuredContent.video.map((item: { type: string }) => item.type),
       ['koma'],
     )
 
@@ -563,8 +600,8 @@ test('image, video, library, provider actions, settings, and clipping call Hanzo
     })
     assert.equal(clips.body.result.structuredContent.status, 'completed')
     assert.equal(clips.body.result.structuredContent.clips[0].url, 'https://library.example/clip.mp4')
-    assert.equal(mock.posts.at(-1).status, 'draft')
-    assert.deepEqual(mock.posts.at(-1).media, ['https://library.example/clip.mp4'])
+    assert.equal(mock.posts.at(-1)?.status, 'draft')
+    assert.deepEqual(mock.posts.at(-1)?.media, ['https://library.example/clip.mp4'])
 
     const drafted = await rpc(port, KEY, {
       jsonrpc: '2.0',

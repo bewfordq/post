@@ -2,7 +2,7 @@
 
 [![Open in Hanzo](https://hanzo.app/badges/open-in-hanzo.svg)](https://hanzo.app/dev/open?repo=github.com/hanzoai/post&ref=main&action=open) [![Edit with Hanzo](https://hanzo.app/badges/edit-with-hanzo.svg)](https://hanzo.app/dev/open?repo=github.com/hanzoai/post&ref=main&action=edit) [![Deploy with Hanzo](https://hanzo.app/badges/deploy-with-hanzo.svg)](https://hanzo.app/dev/open?repo=github.com/hanzoai/post&ref=main&action=deploy)
 
-Live at https://hanzo.app/post, mounted under `/post` (`src/base.ts`, `scripts/base.mjs`); `social.hanzo.ai` redirects there.
+Live at https://hanzo.app/post, mounted under `/post` (`src/base.ts`, `scripts/base.ts`, `hanzo build --web --base /post`); `social.hanzo.ai` redirects there.
 
 Write once. Publish to every account your organization owns — now, or at a time
 you pick.
@@ -26,20 +26,20 @@ pnpm dev        # hanzo serve --port 3300 (dev server + SSE live reload + /v1 pr
 pnpm build      # tsc --noEmit && hanzo serve build (outputs dist/)
 pnpm preview    # hanzo serve preview --port 3300
 pnpm test       # server unit tests (node --test)
-pnpm e2e        # native headless Chromium CDP + server/http.mjs E2E suite
+pnpm e2e        # native headless Chromium CDP + server/http.ts E2E suite
 ```
 
 No Vite and no Playwright are used anywhere in this repository. Local dev,
 TypeScript/TSX/CSS bundling, SPA history fallback, live reload (`/__hanzo_hmr`),
 and `/v1` reverse proxying are provided natively by `hanzo serve` (`hanzoai/cli`).
 End-to-end browser verification runs directly over raw Chrome DevTools Protocol
-(CDP) WebSockets + `fetch` in `e2e/social.e2e.mjs`.
+(CDP) WebSockets + `fetch` in `e2e/social.e2e.ts`.
 
 The port is pinned to `3300` because it is half of an OIDC redirect: IAM returns
 the browser to the address the client registered, and that address carries the
 port. `hanzo serve` proxies `/v1`, `/mcp`, and `/api` to `HANZO_API` (default
 `https://api.hanzo.ai`, or `http://localhost:3690` when local `hanzo up` is
-running). `pnpm start` runs the production server (`node server/http.mjs`) on
+running). `pnpm start` runs the production server (`hanzo run server/http.ts`) on
 port `3000`.
 
 ## How it is put together
@@ -52,7 +52,7 @@ port `3000`.
 | `src/client.tsx` | The platform client, and the organization it speaks for |
 | `src/page.tsx` | The heading, the signed-out gate, the way a refusal reads |
 | `src/post.tsx` | One post, as every pane shows it |
-| `e2e/social.e2e.mjs` | Native CDP WebSocket + `server/http.mjs` end-to-end suite |
+| `e2e/social.e2e.ts` | Native CDP WebSocket + `server/http.ts` end-to-end suite |
 
 Six screens, one per address: Overview, Compose, Posts, Calendar, Accounts,
 Analytics. `src/routes.tsx` is the table, and the sidebar reads the same one.
@@ -99,7 +99,7 @@ The same key is accepted as `Authorization: Bearer`, as the raw `Authorization` 
 
 `pnpm start` serves a production build the same way, on port 3000.
 
-On `social.hanzo.ai`, `/mcp`, `/api/mcp`, `/public/v1`, and `/api/public/v1` are the worker `hanzo-social-postiz` (`server/edge.mjs`), which runs this same handler. The app and `/v1/social` stay on the origin. The API key is a Hanzo key, not a Postiz key.
+On `social.hanzo.ai`, `/mcp`, `/api/mcp`, `/public/v1`, and `/api/public/v1` are the worker `hanzo-social-postiz` (`server/edge.ts`), which runs this same handler. The app and `/v1/social` stay on the origin. The API key is a Hanzo key, not a Postiz key.
 
 ### Native agent MCP
 

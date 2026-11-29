@@ -11,12 +11,12 @@
   },
   "scripts": {
     "dev": "hanzo serve --port 3300",
-    "build": "tsc --noEmit && hanzo serve build && node scripts/base.mjs dist",
-    "typecheck": "tsc --noEmit",
+    "build": "hanzo build --web --base /post",
+    "typecheck": "tsc --noEmit --incremental false",
     "preview": "hanzo serve preview --port 3300",
-    "e2e": "node --test e2e/social.e2e.mjs",
-    "start": "node server/http.mjs",
-    "test": "node --test scripts/base.test.mjs scripts/error-reporter.test.mjs server/postiz.test.mjs server/http.test.mjs server/edge.test.mjs server/catalog.test.mjs server/audience.test.mjs server/credentials.test.mjs server/agent.test.mjs server/connect.test.mjs server/network.test.mjs"
+    "e2e": "node --no-warnings=ExperimentalWarning --test e2e/social.e2e.ts",
+    "start": "node --no-warnings=ExperimentalWarning server/http.ts",
+    "test": "node --no-warnings=ExperimentalWarning --test scripts/base.test.ts scripts/error-reporter.test.ts server/postiz.test.ts server/http.test.ts server/edge.test.ts server/catalog.test.ts server/audience.test.ts server/credentials.test.ts server/agent.test.ts server/connect.test.ts server/network.test.ts"
   },
   "dependencies": {
     "@hanzo/ai": "catalog:",

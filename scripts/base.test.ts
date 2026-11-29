@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { mount, stampRelease } from './base.mjs'
+import { mount, stampRelease } from './base.ts'
 
 test('every asset address moves under /post, once', () => {
   const page = '<script src="/assets/main-AB12.js"></script><link href="/assets/main-AB12.css">'

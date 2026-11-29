@@ -64,7 +64,8 @@ test('a consent that came back is read off the address', () => {
 })
 
 test('a return is reported in a sentence', () => {
-  const name = (id) => ({ bluesky: 'Bluesky', reddit: 'Reddit' })[id] ?? id
+  const names: Record<string, string> = { bluesky: 'Bluesky', reddit: 'Reddit' }
+  const name = (id: string) => names[id] ?? id
   assert.equal(returnSays({ connected: 'bluesky', account: '@acme' }, name), 'Connected Bluesky as @acme.')
   assert.equal(returnSays({ connected: 'bluesky' }, name), 'Connected Bluesky.')
   assert.equal(returnSays({ error: 'reddit', reason: 'authorization denied' }, name), 'Could not connect Reddit: authorization denied.')

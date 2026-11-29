@@ -49,6 +49,7 @@ test('a write sends a secret only when one was typed or cleared, and never a mas
     clientId: 'pub-9999',
   })
   const replaced = credentialWrite({ ...base, nextClientId: 'pub-9999', nextSecret: 'new' })
+  assert.ok(replaced)
   assert.equal(replaced.clientSecret, 'new')
   assert.equal(Object.hasOwn(replaced, 'clientSecret'), true)
   assert.equal(JSON.stringify(replaced).includes('••••'), false)
