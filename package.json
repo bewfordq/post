@@ -16,7 +16,7 @@
     "preview": "hanzo serve preview --port 3300",
     "e2e": "node --no-warnings=ExperimentalWarning --test e2e/social.e2e.ts",
     "start": "node --no-warnings=ExperimentalWarning server/http.ts",
-    "test": "node --no-warnings=ExperimentalWarning --test scripts/base.test.ts scripts/error-reporter.test.ts server/postiz.test.ts server/http.test.ts server/edge.test.ts server/catalog.test.ts server/audience.test.ts server/credentials.test.ts server/agent.test.ts server/connect.test.ts server/network.test.ts"
+    "test": "node --no-warnings=ExperimentalWarning --test scripts/base.test.ts scripts/error-reporter.test.ts scripts/network.test.ts scripts/time.test.ts server/postiz.test.ts server/http.test.ts server/edge.test.ts server/catalog.test.ts server/audience.test.ts server/credentials.test.ts server/agent.test.ts server/connect.test.ts server/network.test.ts"
   },
   "dependencies": {
     "@hanzo/ai": "catalog:",
